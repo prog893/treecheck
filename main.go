@@ -34,10 +34,13 @@ type options struct {
 	jobs     int
 	maxDepth int
 	exclude  []string
-	dash     bool
-	log      bool
-	review   bool
-	noReview bool
+	// noDefaultExcludes turns off the built-in hidden-entry prune. An
+	// explicitly empty -e value sets it for the whole run.
+	noDefaultExcludes bool
+	dash              bool
+	log               bool
+	review            bool
+	noReview          bool
 }
 
 func usage(w *os.File) {
@@ -51,7 +54,7 @@ OPTIONS:
   -c              Create missing sidecars, and verify the ones that exist
   -f              Overwrite existing sidecars (use with -c)
   -n              Skip verification (create only; requires -c)
-  -e DIRS         Exclude directories, comma-separated
+  -e DIRS         Exclude directories, comma-separated; -e "" scans hidden entries
   -j N, --jobs N  Hash across N parallel workers (default: one per CPU, up to 8)
   -v              Verbose (report how many files were skipped)
   --no-recurse    Only the named directory (same as --max-depth 1)
@@ -147,7 +150,14 @@ func parseArgs(argv []string, stdout, stderr *os.File) (*options, int) {
 				fail("-e needs a comma-separated list of directories")
 				return nil, 1
 			}
-			o.exclude = append(o.exclude, strings.Split(argv[i], ",")...)
+			// An empty value is a sticky sentinel: it disables the built-in
+			// hidden-entry prune for the whole run. Other -e values still
+			// exclude their directories, whatever the order of the flags.
+			if strings.TrimSpace(argv[i]) == "" {
+				o.noDefaultExcludes = true
+			} else {
+				o.exclude = append(o.exclude, strings.Split(argv[i], ",")...)
+			}
 		case strings.HasPrefix(a, "--"):
 			fail("Unknown option: %s", a)
 			usage(stdout)
@@ -293,7 +303,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 	}
 	out("\n")
 
-	w := walkTree(o.dir, o.maxDepth, o.exclude, hashExt)
+	w := walkTree(o.dir, o.maxDepth, o.exclude, o.noDefaultExcludes, hashExt)
 	if w.Err != nil {
 		// A failed traversal is never reported as an empty directory: the
 		// run examined an unknown subset and cannot speak for the rest.

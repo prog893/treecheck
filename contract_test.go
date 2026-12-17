@@ -173,6 +173,63 @@ func TestHiddenDirectoryIsPruned(t *testing.T) {
 	}
 }
 
+// TestEmptyExcludeScansHiddenEntries is the switch that turns off the built-in
+// hidden-entry prune. An empty -e value is sticky: it stays off for the whole
+// run while other -e values still exclude their own directories.
+func TestEmptyExcludeScansHiddenEntries(t *testing.T) {
+	build := func() string {
+		return tree{
+			dirs: []string{".hidden", "cache"},
+			files: map[string]string{
+				"a.bin":          "top",
+				".hidden/in.bin": "inside",
+				"cache/drop.bin": "cached",
+			},
+			seed: []string{"a.bin", ".hidden/in.bin", "cache/drop.bin"},
+		}.build(t)
+	}
+	for _, tc := range []struct {
+		name      string
+		args      []string
+		hidden    bool   // .hidden/in.bin is scanned
+		cached    bool   // cache/drop.bin is scanned
+		excluding string // "" means no Excluding header is printed
+	}{
+		{"default prunes hidden", nil, false, true, ""},
+		{"empty value scans hidden", []string{"-e", ""}, true, true, ""},
+		{"empty is sticky, other dirs still excluded", []string{"-e", "", "-e", "cache"}, true, false, "cache"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := runCLI(t, append(append([]string{}, tc.args...), build())...)
+			paths := verdictPaths(r.stdout)
+			has := func(suffix string) bool {
+				for _, p := range paths {
+					if strings.HasSuffix(p, suffix) {
+						return true
+					}
+				}
+				return false
+			}
+			if got := has(".hidden/in.bin"); got != tc.hidden {
+				t.Errorf(".hidden/in.bin scanned = %v, want %v:\n%s", got, tc.hidden, r.stdout)
+			}
+			if got := has("cache/drop.bin"); got != tc.cached {
+				t.Errorf("cache/drop.bin scanned = %v, want %v:\n%s", got, tc.cached, r.stdout)
+			}
+			wantHeader := tc.excluding != ""
+			if got := strings.Contains(r.stdout, "Excluding:"); got != wantHeader {
+				t.Errorf("Excluding header present = %v, want %v:\n%s", got, wantHeader, r.stdout)
+			}
+			if wantHeader && !strings.Contains(r.stdout, "Excluding: "+tc.excluding+"\n") {
+				t.Errorf("no Excluding line for %q in:\n%s", tc.excluding, r.stdout)
+			}
+			if r.code != 0 {
+				t.Errorf("exit = %d, want 0\nstderr: %s", r.code, r.stderr)
+			}
+		})
+	}
+}
+
 // TestCreateOnlyNeverCountsAsVerified pins a bug that has shipped before:
 // -c -n writes sidecars without reading any file back, so those files have not
 // been verified and must not be counted as though they had been.

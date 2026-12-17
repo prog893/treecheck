@@ -167,7 +167,7 @@ Exit code 2 keeps "something needs looking at" separate from "you added new file
 -c              Create missing sidecars, and verify the ones that exist
 -f              Overwrite existing sidecars (use with -c)
 -n              Skip verification (create only; requires -c)
--e DIRS         Exclude directories, comma-separated
+-e DIRS         Exclude directories, comma-separated; -e "" scans hidden entries
 -j N, --jobs N  Hash across N parallel workers (default: one per CPU, up to 8)
 -v              Verbose (report how many files were skipped)
 --no-recurse    Only the named directory (same as --max-depth 1)
@@ -189,7 +189,7 @@ Mode combinations:
 | `-c -n` | Create only, skip verification |
 | `-n` alone | Nothing to do, exits with a message |
 
-`-e` excludes directories by whole name at any depth: `-e cache` skips `cache/` and `a/cache/`, but not `precache/` or a file named `cache.bin`.
+`-e` excludes directories by whole name at any depth: `-e cache` skips `cache/` and `a/cache/`, but not `precache/` or a file named `cache.bin`. An explicitly empty value (`-e ""`) turns off the built-in hidden-entry prune, so hidden files and directories are scanned like any other entry. Other `-e` values in the same run still exclude their directories, whatever the order.
 
 The default of at most eight workers is measured rather than guessed. One worker hashes at roughly 2 GiB/s, so eight already outpace most single devices, and more only contend for the disk; on a tree of small files the core count was 80% slower than eight on a 24-core machine. `-j` overrides it for devices that genuinely want more in flight.
 
@@ -211,7 +211,7 @@ For `video.mxf`, `treecheck` writes `video.mxf.sha256` containing that file's SH
 
 One hash per file, rather than a single hash over the whole tree, is deliberate. It means one corrupted file tells you exactly which file is corrupt instead of invalidating everything around it, and it means sidecars survive being moved alongside their data.
 
-Hidden files and directories found during the walk are skipped at every level, and are never descended into. That matters on macOS volume roots, where `.Trashes`, `.DocumentRevisions-V100` and `.TemporaryItems` are unreadable: merely looking inside them would make the walk fail, which would otherwise be reported as a failed run. A directory that is not hidden and cannot be read does fail the run, since the files under it were never checked.
+Hidden files and directories found during the walk are skipped at every level by default, and are never descended into. An explicitly empty exclude value (`-e ""`) turns that off. That matters on macOS volume roots, where `.Trashes`, `.DocumentRevisions-V100` and `.TemporaryItems` are unreadable: merely looking inside them would make the walk fail, which would otherwise be reported as a failed run. A directory that is not hidden and cannot be read does fail the run, since the files under it were never checked.
 
 The directory you name is always scanned, even if it is itself hidden, so `treecheck ~/.config` works as expected.
 
