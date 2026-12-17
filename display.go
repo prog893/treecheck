@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -85,8 +86,13 @@ type Display struct {
 	etaAt   time.Time
 
 	// Descriptive fields for the dashboard header, fixed for the run.
-	root string
-	mode string
+	roots []string
+	mode  string
+	// tree is the per-folder tally behind the tree view. Built before any
+	// worker starts, then updated from Begin and Finish.
+	tree     *fileTree
+	treeMode atomic.Bool
+	treeSel  atomic.Int32
 
 	// Guarded by mu: the recent-verdict ring and the throughput history. The
 	// ring keeps each line's outcome so the stream can be filtered to one
@@ -277,7 +283,7 @@ func (d *Display) sampleRate() {
 	d.lastT, d.lastB = now, seen
 }
 
-func NewDisplay(r *Renderer, c *colors, jobs, total int, totalBytes int64, root, mode string, dash bool) *Display {
+func NewDisplay(r *Renderer, c *colors, jobs, total int, totalBytes int64, roots []string, mode string, dash bool) *Display {
 	d := &Display{
 		r:          r,
 		c:          c,
@@ -286,7 +292,7 @@ func NewDisplay(r *Renderer, c *colors, jobs, total int, totalBytes int64, root,
 		totalBytes: totalBytes,
 		start:      time.Now(),
 		stop:       make(chan struct{}),
-		root:       root,
+		roots:      roots,
 		mode:       mode,
 		dash:       dash,
 	}
@@ -297,7 +303,36 @@ func NewDisplay(r *Renderer, c *colors, jobs, total int, totalBytes int64, root,
 	}
 	d.expanded.Store(true)
 	d.showBand.Store(true)
+	d.treeMode.Store(true)
 	return d
+}
+
+// BuildTree seeds the folder tree from the same file list the workers will
+// check, so a folder's totals are known before the first file is read.
+func (d *Display) BuildTree(files []File, roots []string) {
+	d.tree = newFileTree(files, roots)
+}
+
+// RelPath names a file relative to the root that actually contains it. With
+// several roots, resolving against the wrong one produced "../" paths in the
+// problem list.
+func (d *Display) RelPath(path string) string {
+	for _, root := range d.roots {
+		if rel, err := filepath.Rel(root, path); err == nil &&
+			!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." {
+			return rel
+		}
+	}
+	return path
+}
+
+// HeaderPath is the run's name in the header. Many roots are named by count;
+// one keeps the path as before.
+func (d *Display) HeaderPath() string {
+	if len(d.roots) == 1 {
+		return displayPath(d.roots[0])
+	}
+	return fmt.Sprintf("%d dirs", len(d.roots))
 }
 
 func (d *Display) Begin(worker int, path string, size int64) {
@@ -307,6 +342,9 @@ func (d *Display) Begin(worker int, path string, size int64) {
 	s.done.Store(0)
 	s.start.Store(time.Now().UnixNano())
 	s.active.Store(true)
+	if d.tree != nil {
+		d.tree.begin(path)
+	}
 }
 
 func (d *Display) Progress(worker int, done int64) { d.slots[worker].done.Store(done) }
@@ -315,11 +353,18 @@ func (d *Display) Progress(worker int, done int64) { d.slots[worker].done.Store(
 // was cancelled part-way through produced no verdict, and counting it as
 // finished, with the zero Outcome, reported it as verified.
 func (d *Display) Abandon(worker int) {
+	p, _ := d.slots[worker].path.Load().(string)
 	d.slots[worker].active.Store(false)
 	d.slots[worker].path.Store("")
+	if d.tree != nil && p != "" {
+		d.tree.abandon(p)
+	}
 }
 
 func (d *Display) Finish(worker int, v Verdict) {
+	if d.tree != nil {
+		d.tree.finish(v)
+	}
 	// A verdict with no token is a file the run was cancelled part-way
 	// through. Counting it as finished, with the zero Outcome, reported it as
 	// verified. Checked here rather than at the call site, so the rule holds
@@ -488,6 +533,58 @@ func (d *Display) ToggleExpanded() {
 	if !d.showBand.Load() && d.focus.Load() == focusBand {
 		d.focus.Store(focusStream)
 	}
+	d.repaint()
+}
+
+// ToggleView switches the left pane between the tree and the verdict log.
+// The log views own stdout and have no tree to switch to, and the results
+// view keeps its detail pane, so neither can use this key.
+func (d *Display) ToggleView() {
+	if d.done.Load() || !d.dash || d.tree == nil {
+		return
+	}
+	d.treeMode.Store(!d.treeMode.Load())
+	d.treeSel.Store(0)
+	d.repaint()
+}
+
+// treeRows is the current filtered, expanded view of the folder tree.
+func (d *Display) treeRows() []treeRow {
+	if d.tree == nil {
+		return nil
+	}
+	match, filtered := d.filter()
+	if !filtered {
+		match = nil
+	}
+	return d.tree.rows(match)
+}
+
+// MoveTree steps the folder selection.
+func (d *Display) MoveTree(n int) {
+	rows := d.treeRows()
+	if len(rows) == 0 {
+		return
+	}
+	sel := int(d.treeSel.Load()) + n
+	if sel < 0 {
+		sel = 0
+	}
+	if sel >= len(rows) {
+		sel = len(rows) - 1
+	}
+	d.treeSel.Store(int32(sel))
+	d.repaint()
+}
+
+// ToggleFolder expands or collapses the selected directory.
+func (d *Display) ToggleFolder() {
+	rows := d.treeRows()
+	sel := int(d.treeSel.Load())
+	if sel < 0 || sel >= len(rows) || rows[sel].isFile {
+		return
+	}
+	d.tree.toggle(rows[sel].path)
 	d.repaint()
 }
 
@@ -831,6 +928,10 @@ func (d *Display) Scroll(n int) {
 		d.selectBy(n, false)
 		return
 	default:
+		if d.treeMode.Load() && d.tree != nil && !d.done.Load() {
+			d.MoveTree(n)
+			return
+		}
 		off := d.streamOff.Load() - int64(n)
 		if off < 0 {
 			off = 0
@@ -859,6 +960,10 @@ func (d *Display) ScrollHome() {
 		d.selectBy(0, true)
 		return
 	default:
+		if d.treeMode.Load() && d.tree != nil && !d.done.Load() {
+			d.MoveTree(-1 << 30)
+			return
+		}
 		d.mu.Lock()
 		max := int64(len(d.recent))
 		d.mu.Unlock()
@@ -879,6 +984,10 @@ func (d *Display) ScrollEnd() {
 		d.selectBy(1<<30, true)
 		return
 	default:
+		if d.treeMode.Load() && d.tree != nil && !d.done.Load() {
+			d.MoveTree(1 << 30)
+			return
+		}
 		d.streamOff.Store(0)
 	}
 	d.repaint()

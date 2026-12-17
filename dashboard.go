@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -288,6 +287,93 @@ func (d *Display) recentLines(h int) []string {
 	return out
 }
 
+// treeLines draws the folder tree into the left pane. One row per visible
+// node, with the selection kept on screen by a window that slides with it.
+func (d *Display) treeLines(h, w int) []string {
+	out := make([]string, h)
+	for i := range out {
+		out[i] = ""
+	}
+	rows := d.treeRows()
+	if len(rows) == 0 {
+		if h > 0 {
+			out[0] = " " + d.c.dim("no folders to show")
+		}
+		return out
+	}
+	sel := int(d.treeSel.Load())
+	if sel >= len(rows) {
+		sel = len(rows) - 1
+	}
+	if sel < 0 {
+		sel = 0
+	}
+	off := 0
+	if len(rows) > h {
+		off = sel - h/2
+		if off < 0 {
+			off = 0
+		}
+		if off > len(rows)-h {
+			off = len(rows) - h
+		}
+	}
+	_, filtered := d.filter()
+	for i := 0; i < h && off+i < len(rows); i++ {
+		r := rows[off+i]
+		mark := rowCursor(d.c, off+i == sel)
+		arrow := " "
+		if !r.isFile {
+			arrow = "▸"
+			if r.expanded {
+				arrow = "▾"
+			}
+		}
+		prefix := mark + strings.Repeat("  ", r.depth) + arrow + " "
+		var status string
+		if filtered {
+			status = itoa(r.matched) + d.glyph(r.glyph)
+			if r.plus {
+				status += "+"
+			}
+		} else {
+			pct := fmt.Sprintf("%d/%d %3.0f%%", r.done, r.total, r.pct*100)
+			if r.done < r.total {
+				pct = d.c.dim(pct)
+			}
+			status = pct + " " + d.glyph(r.glyph)
+			if r.plus {
+				status += "+"
+			}
+		}
+		if r.glyph == '-' {
+			status = d.c.dim(status)
+		}
+		room := w - visibleLen(prefix) - visibleLen(status) - 2
+		if room < 4 {
+			room = 4
+		}
+		name := truncVisible(r.name, room)
+		line := prefix + name + strings.Repeat(" ", room-visibleLen(name)) + "  " + status
+		out[i] = truncVisible(line, w)
+	}
+	return out
+}
+
+// glyph colours the folder status mark by severity.
+func (d *Display) glyph(g byte) string {
+	switch g {
+	case '!':
+		return d.c.red("!")
+	case '?':
+		return d.c.yellow("?")
+	case '-':
+		return d.c.dim("-")
+	default:
+		return d.c.green("·")
+	}
+}
+
 // statsLines builds the statistics pane to fit the height it is given.
 //
 // The pane is taller than a short terminal can show, so it has to shed rows
@@ -435,6 +521,10 @@ func (d *Display) hintText(done, paused bool, w int) string {
 		what = "filter"
 	case focusBand:
 		what = "file"
+	default:
+		if !done && d.treeMode.Load() {
+			what = "folder"
+		}
 	}
 
 	// Ordered least to most worth keeping. A narrow terminal drops hints from
@@ -451,6 +541,16 @@ func (d *Display) hintText(done, paused bool, w int) string {
 	}
 	hints = append(hints, hint{"[tab] focus", "[tab]"})
 	hints = append(hints, hint{"[↑↓] " + what, "[↑↓]"})
+	if !done && d.treeMode.Load() && d.focus.Load() == focusStream {
+		hints = append(hints, hint{"[←→] expand", "[←→]"})
+	}
+	if !done && d.dash {
+		view := "[v] tree"
+		if d.treeMode.Load() {
+			view = "[v] log"
+		}
+		hints = append(hints, hint{view, "[v]"})
+	}
 	if !done {
 		if paused {
 			hints = append(hints, hint{"[p] resume", "[p]"})
@@ -623,7 +723,7 @@ func (d *Display) bandRows(w int) []string {
 	// list to the files that matter rather than only recolouring a number.
 	// The same list the selection indexes and the detail pane reads.
 	d.mu.Lock()
-	res, sel := d.res, d.sel
+	sel := d.sel
 	fs := d.visibleFailuresLocked()
 	d.mu.Unlock()
 	if sel >= len(fs) {
@@ -661,10 +761,7 @@ func (d *Display) bandRows(w int) []string {
 		case OutcomeIOError:
 			tok = d.c.yellow(tok)
 		}
-		rel := f.Path
-		if p, err := filepath.Rel(res.root, f.Path); err == nil && !strings.HasPrefix(p, "..") {
-			rel = p
-		}
+		rel := d.RelPath(f.Path)
 		rows = append(rows, rowCursor(d.c, i == sel)+tok+" "+displayPath(rel))
 	}
 	return rows
@@ -674,6 +771,9 @@ func (d *Display) bandRows(w int) []string {
 // evidence once finished.
 func (d *Display) leftPane(h, w int, done bool) []string {
 	if !done {
+		if d.treeMode.Load() && d.tree != nil {
+			return d.treeLines(h, w)
+		}
 		return d.recentLines(h)
 	}
 	d.mu.Lock()
@@ -777,9 +877,9 @@ func (d *Display) headerLine(w int) string {
 	// the right-hand side is short and fixed.
 	room := w - visibleLen(name) - visibleLen(right)
 	if room < 8 {
-		return padVisible(truncVisible(name+tailRunes(displayPath(d.root), w), w), w)
+		return padVisible(truncVisible(name+tailRunes(d.HeaderPath(), w), w), w)
 	}
-	path := tailRunes(displayPath(d.root), room)
+	path := tailRunes(d.HeaderPath(), room)
 	pad := room - visibleLen(path)
 	return name + path + strings.Repeat(" ", pad) + right
 }
@@ -788,6 +888,9 @@ func (d *Display) headerLine(w int) string {
 // state but is never the name of the run.
 func (d *Display) paneTitle(done bool) string {
 	if !done {
+		if d.treeMode.Load() {
+			return "tree"
+		}
 		return "log"
 	}
 	d.mu.Lock()

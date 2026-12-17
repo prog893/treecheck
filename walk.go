@@ -36,7 +36,9 @@ type walkResult struct {
 	Err error
 }
 
-// walkTree enumerates files to check, in byte order.
+// walkTree enumerates one root's files to check, in byte order. displayRoot
+// is the path the caller named; walkRoot is the path actually traversed, which
+// differs only when the named root is a symbolic link.
 //
 // Hidden entries are pruned, not filtered after the fact, unless the caller
 // passed an explicitly empty -e value. Descending into .Trashes,
@@ -44,9 +46,10 @@ type walkResult struct {
 // are unreadable, which turns an ordinary scan into a reported walk failure.
 // The root itself is never pruned, however it is named, so `treecheck ~/.config`
 // still walks.
-func walkTree(root string, maxDepth int, exclude []string, noDefaultExcludes bool, hashExt string) walkResult {
+func walkTree(displayRoot, walkRoot string, maxDepth int, exclude []string, noDefaultExcludes bool, hashExt string) walkResult {
 	var res walkResult
-	rootClean := filepath.Clean(root)
+	rootClean := filepath.Clean(walkRoot)
+	displayClean := filepath.Clean(displayRoot)
 
 	excl := make(map[string]bool, len(exclude))
 	for _, e := range exclude {
@@ -118,7 +121,13 @@ func walkTree(root string, maxDepth int, exclude []string, noDefaultExcludes boo
 		} else {
 			size = statSize(p)
 		}
-		res.Files = append(res.Files, File{Path: p, Rel: rel, Size: size})
+		// A symlink root is walked through its target, but the path printed
+		// and grouped must still begin with the root the caller named.
+		shown := p
+		if displayClean != rootClean {
+			shown = filepath.Join(displayClean, rel)
+		}
+		res.Files = append(res.Files, File{Path: shown, Rel: rel, Size: size})
 		res.Bytes += size
 		return nil
 	})

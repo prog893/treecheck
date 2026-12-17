@@ -160,7 +160,7 @@ func assess(f Failure, fo forensics) []string {
 // results is everything the view needs to describe a finished run.
 type results struct {
 	counts  *Counters
-	root    string
+	roots   []string
 	mode    string
 	elapsed int64
 	status  int
@@ -184,7 +184,7 @@ func runResults(d *Display, res results) {
 func runReviewStandalone(out *os.File, c *colors, jobs int, res results) {
 	rows, cols := terminalSize(out)
 	d := NewDisplay(NewRenderer(out), c, jobs, res.counts.Scanned, 0,
-		res.root, res.mode, true)
+		res.roots, res.mode, true)
 	d.screen = NewScreen(out, rows, cols)
 	d.screen.Enter()
 	defer d.screen.Leave()
@@ -241,6 +241,10 @@ func readKeys(d *Display) {
 				d.ToggleExpanded()
 			case keyFocus:
 				d.CycleFocus()
+			case keyView:
+				d.ToggleView()
+			case keyLeft, keyRight:
+				d.ToggleFolder()
 			}
 		}
 	}
@@ -260,6 +264,9 @@ const (
 	keyPause
 	keyBand
 	keyFocus
+	keyView
+	keyLeft
+	keyRight
 )
 
 // decodeKeys consumes every complete key in buf and returns what is left: an
@@ -314,6 +321,10 @@ func decodeOne(buf []byte) (key, int) {
 		return keyUp, 3
 	case 'B':
 		return keyDown, 3
+	case 'C':
+		return keyRight, 3
+	case 'D':
+		return keyLeft, 3
 	case 'H':
 		return keyHome, 3
 	case 'F':
@@ -344,6 +355,8 @@ func decodeByte(b byte) key {
 		return keyEnd
 	case 'p', 'P':
 		return keyPause
+	case 'v', 'V':
+		return keyView
 	case ' ':
 		return keyBand
 	case '\t':

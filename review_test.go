@@ -16,18 +16,18 @@ func fakeResults(n int) *Display {
 		switch i % 3 {
 		case 0:
 			fs = append(fs, Failure{
-				Path: "/Volumes/Media/A00" + itoa(i) + ".braw", Token: TokenMismatch,
+				Path: "/synthetic/vol1/alpha" + itoa(i) + ".bin", Token: TokenMismatch,
 				Outcome: OutcomeMismatch, Size: 2 << 30,
 				Recorded: strings.Repeat("a", 64), Computed: strings.Repeat("b", 64),
 			})
 		case 1:
 			fs = append(fs, Failure{
-				Path: "/Volumes/Media/B00" + itoa(i) + ".mov", Token: TokenIOError,
+				Path: "/synthetic/vol1/beta" + itoa(i) + ".bin", Token: TokenIOError,
 				Outcome: OutcomeIOError, Err: os.ErrPermission,
 			})
 		default:
 			fs = append(fs, Failure{
-				Path: "/Volumes/Media/C00" + itoa(i) + ".mxf", Token: TokenMissing,
+				Path: "/synthetic/vol1/gamma" + itoa(i) + ".bin", Token: TokenMissing,
 				Outcome: OutcomeMissing,
 			})
 		}
@@ -39,7 +39,7 @@ func fakeResults(n int) *Display {
 		panic(err)
 	}
 	d := NewDisplay(NewRenderer(devnull), newColors(false), 4, 500, 0,
-		"/Volumes/Media", "Verify only", true)
+		[]string{"/synthetic/vol1"}, "Verify only", true)
 	d.ShowResults(results{
 		counts: &Counters{
 			Scanned: 500, OK: 500 - n, Failures: fs,
@@ -47,7 +47,7 @@ func fakeResults(n int) *Display {
 			IOErr:    countOutcome(fs, OutcomeIOError),
 			Missing:  countOutcome(fs, OutcomeMissing),
 		},
-		root:    "/Volumes/Media",
+		roots:   []string{"/synthetic/vol1"},
 		mode:    "Verify only",
 		elapsed: 62,
 		status:  1,
