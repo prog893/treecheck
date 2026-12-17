@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,24 @@ import (
 // fakeResults builds a Display already in its results state, which is what the
 // post-run view renders from now that the live view and the results view share
 // one frame.
+func TestGatherUsesCheckedPath(t *testing.T) {
+	real := filepath.Join(t.TempDir(), "f.bin")
+	if err := os.WriteFile(real, []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(real+hashExt, []byte(sha256Hex("one")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fo := gather(Failure{
+		Path:      "/synthetic/alias/f.bin",
+		CheckPath: real,
+		Outcome:   OutcomeMismatch,
+	})
+	if !fo.fileOK || !fo.sideOK {
+		t.Errorf("forensics did not open the checked path: %+v", fo)
+	}
+}
+
 func fakeResults(n int) *Display {
 	fs := make([]Failure, 0, n)
 	for i := 0; i < n; i++ {

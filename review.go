@@ -12,6 +12,7 @@ import (
 // screen is to go through them.
 type Failure struct {
 	Path               string
+	CheckPath          string
 	Token              string
 	Outcome            Outcome
 	Detail             []string
@@ -39,9 +40,13 @@ type forensics struct {
 
 func gather(f Failure) forensics {
 	var fo forensics
-	side := f.Path + hashExt
+	target := f.CheckPath
+	if target == "" {
+		target = f.Path
+	}
+	side := target + hashExt
 
-	if fi, err := os.Lstat(f.Path); err == nil {
+	if fi, err := os.Lstat(target); err == nil {
 		fo.fileOK = true
 		fo.fileSize, fo.fileMode, fo.fileMod = fi.Size(), fi.Mode(), fi.ModTime()
 	} else {

@@ -20,6 +20,7 @@ type rootSpec struct {
 	resolved string
 	walk     string
 	err      error
+	info     os.FileInfo
 }
 
 // resolveRoots normalizes every argument and rejects anything that is not a
@@ -28,7 +29,6 @@ type rootSpec struct {
 // left alone by WalkDir.
 func resolveRoots(given []string) []rootSpec {
 	out := make([]rootSpec, 0, len(given))
-	seen := make(map[string]bool, len(given))
 	for _, g := range given {
 		abs, err := filepath.Abs(g)
 		if err != nil {
@@ -43,10 +43,6 @@ func resolveRoots(given []string) []rootSpec {
 			continue
 		}
 		resolved = filepath.Clean(resolved)
-		if seen[resolved] {
-			continue
-		}
-		seen[resolved] = true
 		fi, serr := os.Stat(resolved)
 		if serr != nil || !fi.IsDir() {
 			spec := rootSpec{given: g, clean: clean, resolved: resolved, walk: resolved}
@@ -57,8 +53,21 @@ func resolveRoots(given []string) []rootSpec {
 			out = append(out, spec)
 			continue
 		}
+		// Different spellings can name one directory on a case-insensitive
+		// volume. Compare the directories themselves, not their strings, so
+		// two jobs can never claim the same sidecar.
+		same := false
+		for _, prev := range out {
+			if prev.info != nil && os.SameFile(prev.info, fi) {
+				same = true
+				break
+			}
+		}
+		if same {
+			continue
+		}
 		out = append(out, rootSpec{
-			given: g, clean: clean, resolved: resolved, walk: resolved,
+			given: g, clean: clean, resolved: resolved, walk: resolved, info: fi,
 		})
 	}
 	return out

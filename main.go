@@ -311,7 +311,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 		if fullScreen {
 			choice := confirmChoice(stdout, c, "nested roots", lines,
 				[]string{"OK", "Cancel"})
-			if choice < 0 {
+			if choice != 0 {
 				if choice == choiceInterrupted {
 					return 130
 				}
@@ -370,11 +370,18 @@ func run(argv []string, stdout, stderr *os.File) int {
 					}
 					return 1
 				}
-				// A named root may be a link. Re-resolve before retrying so
-				// the retry checks the target the alias names now.
+				// A named root may be a link. Re-resolve before retrying,
+				// but never swap in a different target: roots folded against
+				// the old target would silently lose coverage.
 				fresh := resolveRoots([]string{r.given})
-				if len(fresh) == 1 && fresh[0].err == nil {
-					roots[i].walk = fresh[0].walk
+				if len(fresh) != 1 || fresh[0].err != nil {
+					fail("could not resolve %s for retry", displayPath(r.given))
+					return 1
+				}
+				if fresh[0].resolved != r.resolved {
+					fail("%s now resolves to a different directory; rerun with the current roots",
+						displayPath(r.given))
+					return 1
 				}
 				walkRes[i] = walkTree(r.given, roots[i].walk, o.maxDepth, o.exclude,
 					o.noDefaultExcludes, hashExt)
@@ -406,6 +413,10 @@ func run(argv []string, stdout, stderr *os.File) int {
 		}
 		w.Total += wr.Total
 		w.Bytes += wr.Bytes
+	}
+	w.Bytes = 0
+	for _, f := range w.Files {
+		w.Bytes += f.Size
 	}
 	sort.Slice(w.Files, func(i, j int) bool { return w.Files[i].Path < w.Files[j].Path })
 
@@ -627,6 +638,7 @@ func runWorkers(ctx context.Context, files []File, o *options, disp *Display, ga
 				}
 				v := checkFile(ctx, checking, opts, buf, prog, gate)
 				v.Path = j.f.Path
+				v.CheckPath = j.f.CheckPath
 				v.Index = j.idx
 				if disp != nil {
 					disp.Finish(worker, v)

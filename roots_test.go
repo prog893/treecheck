@@ -65,6 +65,22 @@ func TestResolveRootsSymlinkRoot(t *testing.T) {
 	}
 }
 
+func TestResolveRootsDedupesCaseVariantsOnInsensitiveVolumes(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "dir")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	upper := filepath.Join(base, "DIR")
+	if _, err := os.Stat(upper); err != nil {
+		t.Skip("volume is case sensitive")
+	}
+	roots := resolveRoots([]string{dir, upper})
+	if len(roots) != 1 {
+		t.Fatalf("got %d roots, want 1: %+v", len(roots), roots)
+	}
+}
+
 func TestFoldKeepsRootReachedThroughUnfollowedLink(t *testing.T) {
 	base := t.TempDir()
 	outside := t.TempDir()
