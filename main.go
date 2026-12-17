@@ -378,8 +378,10 @@ func run(argv []string, stdout, stderr *os.File) int {
 					fail("could not resolve %s for retry", displayPath(r.given))
 					return 1
 				}
-				if fresh[0].resolved != r.resolved {
-					fail("%s now resolves to a different directory; rerun with the current roots",
+				if fresh[0].resolved != r.resolved ||
+					fresh[0].info == nil || r.info == nil ||
+					!os.SameFile(fresh[0].info, r.info) {
+					fail("%s now names a different directory; rerun with the current roots",
 						displayPath(r.given))
 					return 1
 				}
@@ -401,9 +403,13 @@ func run(argv []string, stdout, stderr *os.File) int {
 		for _, f := range wr.Files {
 			// Two roots can name the same physical file by different paths.
 			// Checking it twice would publish two sidecars from two workers.
-			key := f.CheckPath
-			if key == "" {
-				key = f.Path
+			path := f.CheckPath
+			if path == "" {
+				path = f.Path
+			}
+			key := path
+			if fi, err := os.Stat(path); err == nil {
+				key = fileKey(fi)
 			}
 			if seenFiles[key] {
 				continue

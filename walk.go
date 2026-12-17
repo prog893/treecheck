@@ -92,7 +92,14 @@ func walkTree(displayRoot, walkRoot string, maxDepth int, exclude []string, noDe
 		}
 		depth := len(strings.Split(rel, string(filepath.Separator)))
 		if d.IsDir() {
-			if excl[name] {
+			excluded := false
+			for e := range excl {
+				if sameName(e, name) {
+					excluded = true
+					break
+				}
+			}
+			if excluded {
 				return fs.SkipDir
 			}
 			// This prune is what enforces --max-depth, not merely an

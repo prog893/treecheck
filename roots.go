@@ -96,13 +96,15 @@ func walkCovers(parent, child string, exclude []string, maxDepth int, noDefaultE
 	if err != nil {
 		return false
 	}
-	comps := strings.Split(rel, string(filepath.Separator))
-	if maxDepth > 0 && len(comps) >= maxDepth {
+	// With a depth limit, a child's own walk reaches levels the parent walk
+	// prunes. Keep both roots rather than silently dropping those files.
+	if maxDepth > 0 {
 		return false
 	}
+	comps := strings.Split(rel, string(filepath.Separator))
 	for _, c := range comps {
 		for _, e := range exclude {
-			if strings.TrimSpace(e) == c {
+			if sameName(strings.TrimSpace(e), c) {
 				return false
 			}
 		}
