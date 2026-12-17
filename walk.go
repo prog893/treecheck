@@ -38,12 +38,13 @@ type walkResult struct {
 
 // walkTree enumerates files to check, in byte order.
 //
-// Hidden entries are pruned, not filtered after the fact. Descending into
-// .Trashes, .DocumentRevisions-V100 and friends is what breaks on a real
-// volume: they are unreadable, which turns an ordinary scan into a reported
-// walk failure. The root itself is never pruned, however it is named, so
-// `treecheck ~/.config` still walks.
-func walkTree(root string, maxDepth int, exclude []string, hashExt string) walkResult {
+// Hidden entries are pruned, not filtered after the fact, unless the caller
+// passed an explicitly empty -e value. Descending into .Trashes,
+// .DocumentRevisions-V100 and friends is what breaks on a real volume: they
+// are unreadable, which turns an ordinary scan into a reported walk failure.
+// The root itself is never pruned, however it is named, so `treecheck ~/.config`
+// still walks.
+func walkTree(root string, maxDepth int, exclude []string, noDefaultExcludes bool, hashExt string) walkResult {
 	var res walkResult
 	rootClean := filepath.Clean(root)
 
@@ -75,7 +76,7 @@ func walkTree(root string, maxDepth int, exclude []string, hashExt string) walkR
 			return nil
 		}
 		name := d.Name()
-		if strings.HasPrefix(name, ".") && len(name) > 1 {
+		if !noDefaultExcludes && strings.HasPrefix(name, ".") && len(name) > 1 {
 			if d.IsDir() {
 				return fs.SkipDir
 			}

@@ -10,7 +10,7 @@ OPTIONS:
   -c              Create missing sidecars, and verify the ones that exist
   -f              Overwrite existing sidecars (use with -c)
   -n              Skip verification (create only; requires -c)
-  -e DIRS         Exclude directories, comma-separated
+  -e DIRS         Exclude directories, comma-separated; -e "" scans hidden entries
   -j N, --jobs N  Hash across N parallel workers (default: one per CPU, up to 8)
   -v              Verbose (report how many files were skipped)
   --no-recurse    Only the named directory (same as --max-depth 1)
