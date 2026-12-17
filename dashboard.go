@@ -353,7 +353,7 @@ func (d *Display) treeLines(h, w int) []string {
 		if room < 4 {
 			room = 4
 		}
-		name := truncVisible(r.name, room)
+		name := truncVisible(displayPath(r.name), room)
 		line := prefix + name + strings.Repeat(" ", room-visibleLen(name)) + "  " + status
 		out[i] = truncVisible(line, w)
 	}

@@ -573,6 +573,9 @@ func (d *Display) MoveTree(n int) {
 	if sel >= len(rows) {
 		sel = len(rows) - 1
 	}
+	if sel > 1<<30 {
+		sel = 1 << 30
+	}
 	d.treeSel.Store(int32(sel))
 	d.repaint()
 }
@@ -919,6 +922,7 @@ func (d *Display) Scroll(n int) {
 			// with no visible cause, and the selection landed on a file the
 			// list no longer showed.
 			d.streamOff.Store(0)
+			d.treeSel.Store(0)
 			d.mu.Lock()
 			d.sel = 0
 			d.mu.Unlock()
@@ -953,6 +957,7 @@ func (d *Display) ScrollHome() {
 	case focusStats:
 		d.statSel.Store(0)
 		d.streamOff.Store(0)
+		d.treeSel.Store(0)
 		d.mu.Lock()
 		d.sel = 0
 		d.mu.Unlock()
@@ -977,6 +982,7 @@ func (d *Display) ScrollEnd() {
 	case focusStats:
 		d.statSel.Store(int32(len(statFilters) - 1))
 		d.streamOff.Store(0)
+		d.treeSel.Store(0)
 		d.mu.Lock()
 		d.sel = 0
 		d.mu.Unlock()

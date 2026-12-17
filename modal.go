@@ -107,23 +107,21 @@ const (
 	modalNext
 )
 
-// modalAction maps one decoded key and its raw bytes to a modal action. The
-// decoder has no left or right key and maps most single letters to keyNone, so
-// those are read from the raw bytes it consumed.
+// choiceDismissed means the prompt was dismissed with Escape, q or n, as
+// opposed to interrupted (choiceInterrupted) or answered with a button index.
+const choiceDismissed = -1
+
+// modalAction maps one decoded key and the exact bytes that produced it to a
+// modal action. The decoder maps most single letters to keyNone, so those are
+// read from the raw bytes it consumed.
 func modalAction(k key, raw []byte) int {
-	if k == keyQuit {
+	switch k {
+	case keyQuit:
 		return modalCancel
-	}
-	if k == keyFocus {
+	case keyFocus, keyRight:
 		return modalNext
-	}
-	if len(raw) == 3 && raw[0] == 0x1b && raw[1] == '[' {
-		switch raw[2] {
-		case 'C':
-			return modalNext
-		case 'D':
-			return modalPrev
-		}
+	case keyLeft:
+		return modalPrev
 	}
 	if len(raw) == 1 {
 		switch raw[0] {
@@ -138,55 +136,106 @@ func modalAction(k key, raw []byte) int {
 	return modalStay
 }
 
+// escGraceReads is the number of empty timed reads a lone escape is allowed to
+// survive before it is treated as dismissal. At one decisecond a read that is
+// three timeouts without a further byte (about 300 ms) can no longer be the
+// prefix of an arrow key split across reads.
+const escGraceReads = 3
+
 // askModal draws a modal and reads the controlling terminal until a button is
-// chosen or the reader is dismissed. The caller owns the screen lifecycle: this
-// function only draws frames and never enters or leaves the alternate buffer.
+// chosen or the reader is dismissed. It is askModalCancel without a cancel
+// channel.
 func askModal(sc *Screen, c *colors, title string, lines []string, buttons []string) int {
+	return askModalCancel(sc, c, title, lines, buttons, nil)
+}
+
+// askModalCancel is askModal with a cancellation channel. Closing cancel ends
+// the wait with -2 and restores the terminal on the way out, so a pre-scan
+// prompt can be interrupted without leaving raw mode behind. Escape, q and n
+// return -1; Enter, y and o return the selected button index.
+//
+// The caller owns the screen lifecycle: this function only draws frames and
+// never enters or leaves the alternate buffer.
+func askModalCancel(sc *Screen, c *colors, title string, lines []string, buttons []string, cancel <-chan struct{}) int {
 	if sc == nil {
-		return -1
+		return choiceDismissed
+	}
+	canceled := func() bool {
+		select {
+		case <-cancel:
+			return true
+		default:
+			return false
+		}
+	}
+	if canceled() {
+		return choiceInterrupted
 	}
 	sel := 0
 	sc.Draw(modalRows(sc.rows, sc.cols, c, title, lines, buttons, sel))
 
 	tty, err := os.OpenFile("/dev/tty", os.O_RDONLY, 0)
 	if err != nil {
-		return -1
+		return choiceDismissed
 	}
 	defer tty.Close()
-	restore, ok := rawMode(tty)
+	// A timed read, so a closed cancel channel or a resized terminal is
+	// noticed within a decisecond rather than never.
+	restore, ok := rawModeTimed(tty, 1)
 	if !ok {
-		return -1
+		return choiceDismissed
 	}
 	defer restore()
 
 	fd := int(tty.Fd())
 	buf := make([]byte, 64)
 	var pending []byte
+	escWaits := 0
 	for {
+		if canceled() {
+			return choiceInterrupted
+		}
 		n, err := syscall.Read(fd, buf)
 		if err == syscall.EINTR {
 			continue
 		}
-		if err != nil || n <= 0 {
-			return -1
+		if err != nil || n < 0 {
+			return choiceDismissed
 		}
+		if n == 0 {
+			// A timeout is not EOF under VMIN=0/VTIME: use it to notice
+			// cancellation, a resize, and an escape that never completed.
+			if canceled() {
+				return choiceInterrupted
+			}
+			if rows, cols := terminalSize(sc.out); rows != sc.rows || cols != sc.cols {
+				sc.Resize(rows, cols)
+				sc.Draw(modalRows(sc.rows, sc.cols, c, title, lines, buttons, sel))
+			}
+			if len(pending) > 0 && pending[0] == 0x1b {
+				// decodeOne left an incomplete escape pending. Give a
+				// split arrow a few reads to arrive before dismissing.
+				escWaits++
+				if escWaits >= escGraceReads {
+					return choiceDismissed
+				}
+			}
+			continue
+		}
+		// A byte arrived, so any pending escape may now be completed.
+		escWaits = 0
 		pending = append(pending, buf[:n]...)
 		for len(pending) > 0 {
-			// A lone escape is the dismiss key. The decoder leaves it pending
-			// because it is also the prefix of an arrow key.
-			if len(pending) == 1 && pending[0] == 0x1b {
-				return -1
-			}
-			k := decodeKey(pending)
-			_, used := decodeOne(pending)
+			k, used := decodeOne(pending)
 			if used <= 0 {
+				// Incomplete escape sequence: keep it across reads.
 				break
 			}
 			raw := append([]byte(nil), pending[:used]...)
 			pending = pending[used:]
 			switch act := modalAction(k, raw); act {
 			case modalCancel:
-				return -1
+				return choiceDismissed
 			case modalChoose:
 				return sel
 			case modalChooseFirst:

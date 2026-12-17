@@ -43,7 +43,7 @@ type options struct {
 }
 
 func usage(w *os.File) {
-	fmt.Fprint(w, `Usage: treecheck [OPTIONS] <directory> [directory...]
+	_, _ = fmt.Fprint(w, `Usage: treecheck [OPTIONS] <directory> [directory...]
 
 Walks every named directory and checks each file against its .sha256
 sidecar, reporting anything whose contents no longer match. Recursive by default.
@@ -295,13 +295,13 @@ func run(argv []string, stdout, stderr *os.File) int {
 			return 1
 		}
 	}
-	roots, nested := foldRoots(roots)
+	roots, nested := foldRoots(roots, o.exclude, o.maxDepth, o.noDefaultExcludes)
 	if len(nested) > 0 {
 		lines := make([]string, 0, len(nested)*2)
 		for _, d := range nested {
 			keeper := ""
 			for _, k := range roots {
-				if rootContains(k.clean, d.clean) {
+				if rootContains(k.resolved, d.resolved) {
 					keeper = k.given
 					break
 				}
@@ -309,7 +309,12 @@ func run(argv []string, stdout, stderr *os.File) int {
 			lines = append(lines, "keep   "+displayPath(keeper), "drop   "+displayPath(d.given))
 		}
 		if fullScreen {
-			if confirmChoice(stdout, c, "nested roots", lines, []string{"OK", "Cancel"}) != 0 {
+			choice := confirmChoice(stdout, c, "nested roots", lines,
+				[]string{"OK", "Cancel"})
+			if choice < 0 {
+				if choice == choiceInterrupted {
+					return 130
+				}
 				return 1
 			}
 		} else {
@@ -355,13 +360,23 @@ func run(argv []string, stdout, stderr *os.File) int {
 	for i, r := range roots {
 		for walkRes[i].Err != nil {
 			if fullScreen {
-				lines := []string{fmt.Sprintf("%s could not be read: %v",
-					displayPath(r.given), walkRes[i].Err)}
-				if confirmChoice(stdout, c, "walk failed", lines,
-					[]string{"Retry", "Exit"}) != 0 {
+				msg := fmt.Sprintf("%s could not be read: %v", r.given, walkRes[i].Err)
+				lines := []string{displayPath(msg)}
+				choice := confirmChoice(stdout, c, "walk failed", lines,
+					[]string{"Retry", "Exit"})
+				if choice < 0 {
+					if choice == choiceInterrupted {
+						return 130
+					}
 					return 1
 				}
-				walkRes[i] = walkTree(r.given, r.walk, o.maxDepth, o.exclude,
+				// A named root may be a link. Re-resolve before retrying so
+				// the retry checks the target the alias names now.
+				fresh := resolveRoots([]string{r.given})
+				if len(fresh) == 1 && fresh[0].err == nil {
+					roots[i].walk = fresh[0].walk
+				}
+				walkRes[i] = walkTree(r.given, roots[i].walk, o.maxDepth, o.exclude,
 					o.noDefaultExcludes, hashExt)
 				continue
 			}
@@ -374,8 +389,21 @@ func run(argv []string, stdout, stderr *os.File) int {
 	}
 
 	var w walkResult
+	seenFiles := make(map[string]bool)
 	for _, wr := range walkRes {
-		w.Files = append(w.Files, wr.Files...)
+		for _, f := range wr.Files {
+			// Two roots can name the same physical file by different paths.
+			// Checking it twice would publish two sidecars from two workers.
+			key := f.CheckPath
+			if key == "" {
+				key = f.Path
+			}
+			if seenFiles[key] {
+				continue
+			}
+			seenFiles[key] = true
+			w.Files = append(w.Files, f)
+		}
 		w.Total += wr.Total
 		w.Bytes += wr.Bytes
 	}
@@ -427,13 +455,9 @@ func run(argv []string, stdout, stderr *os.File) int {
 	stopKeys := func() {}
 	var disp *Display
 	if tty && len(w.Files) > 0 {
-		cleanNames := make([]string, len(roots))
-		for i, r := range roots {
-			cleanNames[i] = r.clean
-		}
 		disp = NewDisplay(NewRenderer(stdout), c, o.jobs, len(w.Files), w.Bytes,
 			rootNames, mode, fullScreen)
-		disp.BuildTree(w.Files, cleanNames)
+		disp.BuildTree(w.Files, rootNames)
 		disp.gate = gate
 		disp.Run()
 		// The key watcher gets its own cancellation, separate from the run's.
@@ -597,7 +621,12 @@ func runWorkers(ctx context.Context, files []File, o *options, disp *Display, ga
 					disp.Begin(worker, j.f.Path, j.f.Size)
 					prog = func(n int64) { disp.Progress(worker, n) }
 				}
-				v := checkFile(ctx, j.f, opts, buf, prog, gate)
+				checking := j.f
+				if checking.CheckPath != "" {
+					checking.Path = checking.CheckPath
+				}
+				v := checkFile(ctx, checking, opts, buf, prog, gate)
+				v.Path = j.f.Path
 				v.Index = j.idx
 				if disp != nil {
 					disp.Finish(worker, v)

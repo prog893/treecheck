@@ -32,7 +32,7 @@ func TestResolveRootsDeduplicatesAndFolds(t *testing.T) {
 	if len(roots) != 2 {
 		t.Fatalf("got %d roots, want 2 after dedup: %+v", len(roots), roots)
 	}
-	kept, dropped := foldRoots(roots)
+	kept, dropped := foldRoots(roots, nil, 0, false)
 	if len(kept) != 1 || len(dropped) != 1 {
 		t.Fatalf("fold = %d kept, %d dropped", len(kept), len(dropped))
 	}
@@ -65,6 +65,57 @@ func TestResolveRootsSymlinkRoot(t *testing.T) {
 	}
 }
 
+func TestFoldKeepsRootReachedThroughUnfollowedLink(t *testing.T) {
+	base := t.TempDir()
+	outside := t.TempDir()
+	child := filepath.Join(outside, "child")
+	if err := os.MkdirAll(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	kept, dropped := foldRoots(resolveRoots([]string{base, filepath.Join(link, "child")}),
+		nil, 0, false)
+	if len(kept) != 2 || len(dropped) != 0 {
+		t.Fatalf("fold = %d kept, %d dropped; want both roots kept", len(kept), len(dropped))
+	}
+}
+
+func TestResolveRootsDedupesTargetAndAlias(t *testing.T) {
+	base := t.TempDir()
+	target := filepath.Join(base, "target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "alias")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	roots := resolveRoots([]string{target, link})
+	if len(roots) != 1 {
+		t.Fatalf("got %d roots, want 1: %+v", len(roots), roots)
+	}
+}
+
+func TestFoldKeepsChildTheParentWalkWouldPrune(t *testing.T) {
+	base := t.TempDir()
+	child := filepath.Join(base, "cache")
+	if err := os.MkdirAll(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	roots := resolveRoots([]string{base, child})
+	kept, dropped := foldRoots(roots, []string{"cache"}, 0, false)
+	if len(kept) != 2 || len(dropped) != 0 {
+		t.Fatalf("excluded child was folded: %d kept, %d dropped", len(kept), len(dropped))
+	}
+	kept, dropped = foldRoots(roots, nil, 1, false)
+	if len(kept) != 2 || len(dropped) != 0 {
+		t.Fatalf("out-of-depth child was folded: %d kept, %d dropped", len(kept), len(dropped))
+	}
+}
+
 func TestFoldRootsKeepsHighestParentOfChain(t *testing.T) {
 	base := t.TempDir()
 	a := filepath.Join(base, "a")
@@ -75,7 +126,7 @@ func TestFoldRootsKeepsHighestParentOfChain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	kept, dropped := foldRoots(resolveRoots([]string{c, b, a}))
+	kept, dropped := foldRoots(resolveRoots([]string{c, b, a}), nil, 0, false)
 	if len(kept) != 1 || kept[0].clean != a || len(dropped) != 2 {
 		t.Fatalf("fold = %+v kept, %+v dropped", kept, dropped)
 	}

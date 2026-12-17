@@ -202,7 +202,9 @@ type matchedCounts struct {
 func (t *fileTree) rows(match func(Outcome) bool) []treeRow {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	out := make([]treeRow, 0, len(t.nodes))
+	// A collapsed tree shows a handful of rows. Sizing for every node made a
+	// 50 ms repaint allocate the whole scan on each frame.
+	out := make([]treeRow, 0, 16)
 	if match == nil {
 		for _, root := range t.roots {
 			t.allRows(root, 0, &out)

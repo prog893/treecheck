@@ -44,7 +44,7 @@ func fakeDisplay(jobs int) *Display {
 			"/synthetic/vol1/very/deeply/nested/path/that/goes/on/C004.bin",
 			"/synthetic/vol1/short.bin",
 		}[i%5])
-		s.size.Store(int64(21*gib/10) >> uint(i%3))
+		s.size.Store((21 * gib / 10) >> uint(i%3))
 		s.done.Store(s.size.Load() * int64(20+i*17) / 100)
 	}
 	d.recent = []recentLine{

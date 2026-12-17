@@ -63,6 +63,33 @@ func TestNestedRootsAreFoldedWithAWarning(t *testing.T) {
 	}
 }
 
+func TestTargetAndAliasDoNotCreateTwoJobs(t *testing.T) {
+	base := t.TempDir()
+	target := filepath.Join(base, "target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "one.bin"), []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "one.bin"+hashExt),
+		[]byte(sha256Hex("one")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "alias")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	r := runCLI(t, "-j", "1", target, link)
+	if r.code != 0 {
+		t.Fatalf("exit = %d, want 0\n%s\n%s", r.code, r.stdout, r.stderr)
+	}
+	if got := r.counter(t, "Scanned"); got != "1 file" {
+		t.Errorf("Scanned = %q, want 1 file", got)
+	}
+}
+
 func TestSymlinkRootIsScanned(t *testing.T) {
 	base := t.TempDir()
 	target := filepath.Join(base, "target")

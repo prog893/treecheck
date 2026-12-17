@@ -18,9 +18,10 @@ import (
 // all. The logical size has none of those problems: it is the number of bytes
 // the hash will actually read.
 type File struct {
-	Path string
-	Rel  string
-	Size int64
+	Path      string
+	Rel       string
+	Size      int64
+	CheckPath string
 }
 
 type walkResult struct {
@@ -127,7 +128,9 @@ func walkTree(displayRoot, walkRoot string, maxDepth int, exclude []string, noDe
 		if displayClean != rootClean {
 			shown = filepath.Join(displayClean, rel)
 		}
-		res.Files = append(res.Files, File{Path: shown, Rel: rel, Size: size})
+		res.Files = append(res.Files, File{
+			Path: shown, Rel: rel, Size: size, CheckPath: p,
+		})
 		res.Bytes += size
 		return nil
 	})

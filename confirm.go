@@ -1,13 +1,43 @@
 package main
 
-import "os"
+import (
+	"os"
+	"os/signal"
+	"syscall"
+)
+
+// choiceInterrupted means the prompt was stopped by a signal, not dismissed.
+// A dismissed prompt means the run was declined; an interrupted one means it
+// never started, which is the interrupt exit status.
+const choiceInterrupted = -2
 
 // confirmChoice owns a screen for the lifetime of one question. Callers only
 // reach it on a terminal, so a missing screen means there is nothing to ask.
+// A signal during the prompt cancels it and restores the terminal before the
+// caller decides what status to return.
 func confirmChoice(out *os.File, c *colors, title string, lines []string, buttons []string) int {
 	rows, cols := terminalSize(out)
 	sc := NewScreen(out, rows, cols)
 	sc.Enter()
-	defer sc.Leave()
-	return askModal(sc, c, title, lines, buttons)
+
+	sigc := make(chan os.Signal, 1)
+	signal.Notify(sigc, syscall.SIGINT, syscall.SIGTERM)
+	cancel := make(chan struct{})
+	quit := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-sigc:
+			close(cancel)
+		case <-quit:
+		}
+	}()
+
+	choice := askModalCancel(sc, c, title, lines, buttons, cancel)
+	close(quit)
+	<-done
+	signal.Stop(sigc)
+	sc.Leave()
+	return choice
 }

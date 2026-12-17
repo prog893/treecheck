@@ -10,14 +10,16 @@ import (
 // rootSpec is one command-line root after resolution.
 //
 // given is kept for verdict lines: it is the byte sequence the caller typed.
-// clean is the lexical identity used for deduplication and containment. walk
-// is the path handed to the walk, which differs from clean only when the root
-// itself is a symbolic link.
+// clean is the lexical absolute path. resolved is the path after following
+// links in every component, and is the identity used for deduplication and
+// containment. walk is the path handed to the walk; it always equals resolved
+// so that enumeration and the files opened by workers have one identity.
 type rootSpec struct {
-	given string
-	clean string
-	walk  string
-	err   error
+	given    string
+	clean    string
+	resolved string
+	walk     string
+	err      error
 }
 
 // resolveRoots normalizes every argument and rejects anything that is not a
@@ -30,33 +32,34 @@ func resolveRoots(given []string) []rootSpec {
 	for _, g := range given {
 		abs, err := filepath.Abs(g)
 		if err != nil {
-			out = append(out, rootSpec{given: g, clean: g, walk: g, err: err})
+			out = append(out, rootSpec{given: g, clean: g, resolved: g, walk: g, err: err})
 			continue
 		}
 		clean := filepath.Clean(abs)
-		if seen[clean] {
+		resolved, err := filepath.EvalSymlinks(clean)
+		if err != nil {
+			out = append(out, rootSpec{given: g, clean: clean, resolved: clean,
+				walk: clean, err: err})
 			continue
 		}
-		seen[clean] = true
-		spec := rootSpec{given: g, clean: clean, walk: clean}
-		fi, err := os.Stat(clean)
-		if err != nil || !fi.IsDir() {
-			spec.err = err
-			if err == nil {
+		resolved = filepath.Clean(resolved)
+		if seen[resolved] {
+			continue
+		}
+		seen[resolved] = true
+		fi, serr := os.Stat(resolved)
+		if serr != nil || !fi.IsDir() {
+			spec := rootSpec{given: g, clean: clean, resolved: resolved, walk: resolved}
+			spec.err = serr
+			if serr == nil {
 				spec.err = os.ErrInvalid
 			}
 			out = append(out, spec)
 			continue
 		}
-		if li, lerr := os.Lstat(clean); lerr == nil && li.Mode()&os.ModeSymlink != 0 {
-			target, serr := filepath.EvalSymlinks(clean)
-			if serr != nil {
-				spec.err = serr
-			} else {
-				spec.walk = filepath.Clean(target)
-			}
-		}
-		out = append(out, spec)
+		out = append(out, rootSpec{
+			given: g, clean: clean, resolved: resolved, walk: resolved,
+		})
 	}
 	return out
 }
@@ -72,22 +75,51 @@ func rootContains(parent, child string) bool {
 		!strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// foldRoots keeps the highest parent of any nested set. Exact duplicates are
-// removed by resolveRoots, so a root here is either kept or strictly contained
-// in one that is kept.
-func foldRoots(roots []rootSpec) (kept, dropped []rootSpec) {
+// walkCovers reports whether walking parent would actually reach child. A
+// named child is exempt from pruning when it is a root, but folding it into a
+// parent makes it a descendant, where depth, exclusion and the hidden-entry
+// default all apply.
+func walkCovers(parent, child string, exclude []string, maxDepth int, noDefaultExcludes bool) bool {
+	if !rootContains(parent, child) {
+		return false
+	}
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return false
+	}
+	comps := strings.Split(rel, string(filepath.Separator))
+	if maxDepth > 0 && len(comps) >= maxDepth {
+		return false
+	}
+	for _, c := range comps {
+		for _, e := range exclude {
+			if strings.TrimSpace(e) == c {
+				return false
+			}
+		}
+		if !noDefaultExcludes && strings.HasPrefix(c, ".") && len(c) > 1 {
+			return false
+		}
+	}
+	return true
+}
+
+// foldRoots keeps the highest parent of any nested set. Containment is tested
+// on resolved paths: a named child reached through a symlink that the parent's
+// walk does not follow resolves outside the parent and is retained.
+func foldRoots(roots []rootSpec, exclude []string, maxDepth int, noDefaultExcludes bool) (kept, dropped []rootSpec) {
 	order := append([]rootSpec(nil), roots...)
 	sort.SliceStable(order, func(i, j int) bool {
-		return len(order[i].clean) < len(order[j].clean)
+		return len(order[i].resolved) < len(order[j].resolved)
 	})
-	// Shallower paths are considered first, so a chain folds to its top.
 	folded := make([]bool, len(order))
 	for i := 1; i < len(order); i++ {
 		for j := 0; j < i; j++ {
-			if folded[j] || order[j].clean == order[i].clean {
+			if folded[j] || order[j].resolved == order[i].resolved {
 				continue
 			}
-			if rootContains(order[j].clean, order[i].clean) {
+			if walkCovers(order[j].resolved, order[i].resolved,
+				exclude, maxDepth, noDefaultExcludes) {
 				folded[i] = true
 				break
 			}
