@@ -78,8 +78,8 @@ func TestCreateDoesNotOverwriteSidecarHardLink(t *testing.T) {
 	}
 
 	r := runCLI(t, "-c", "-f", "-j", "1", base)
-	if r.code != 0 {
-		t.Fatalf("exit = %d, want 0\n%s\n%s", r.code, r.stdout, r.stderr)
+	if r.code != 1 {
+		t.Fatalf("exit = %d, want 1\n%s\n%s", r.code, r.stdout, r.stderr)
 	}
 	body, err := os.ReadFile(outside)
 	if err != nil {
@@ -92,8 +92,8 @@ func TestCreateDoesNotOverwriteSidecarHardLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(written) != sha256Hex("one")+"\n" {
-		t.Errorf("sidecar = %q", written)
+	if string(written) != "old" {
+		t.Errorf("hard-linked sidecar was replaced: %q", written)
 	}
 }
 

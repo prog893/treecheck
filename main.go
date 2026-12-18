@@ -357,12 +357,11 @@ func run(argv []string, stdout, stderr *os.File) int {
 		// A folded child is never walked on its own. Confirm it still exists
 		// with the identity the fold was approved against.
 		for _, d := range nested {
-			li, err := os.Lstat(d.given)
-			if err != nil || li.Mode()&os.ModeSymlink != 0 {
+			if _, err := os.Lstat(d.clean); err != nil {
 				fail("nested root %s changed before the walk", displayPath(d.given))
 				return 1
 			}
-			resolved, err := filepath.EvalSymlinks(d.given)
+			resolved, err := filepath.EvalSymlinks(d.clean)
 			if err != nil || filepath.Clean(resolved) != d.resolved {
 				fail("nested root %s changed before the walk", displayPath(d.given))
 				return 1

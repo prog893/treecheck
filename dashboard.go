@@ -803,6 +803,9 @@ func (d *Display) detailPane(h, w int, f Failure) []string {
 		out = append(out, truncVisible(" "+fmt.Sprintf(format, args...), w))
 	}
 	add("%s", d.c.cyan(displayPath(f.Path)))
+	if f.CheckPath != "" && f.CheckPath != f.Path {
+		add("target    %s", d.c.dim(displayPath(f.CheckPath)))
+	}
 	out = append(out, "")
 	if fo.fileOK {
 		add("file      %s   mode %v", exactBytes(fo.fileSize), fo.fileMode.Perm())

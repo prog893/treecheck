@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -46,6 +45,15 @@ func isSHA256(s string) bool {
 const maxSidecarBytes = 4096
 
 func readSidecar(p string) (string, error) {
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return "", err
+	}
+	// A sidecar that is not a regular file can block a read indefinitely.
+	// Bounding the byte count does not bound the wait.
+	if !fi.Mode().IsRegular() {
+		return "", errSidecarTooBig
+	}
 	f, err := os.Open(p)
 	if err != nil {
 		return "", err
@@ -61,30 +69,6 @@ func readSidecar(p string) (string, error) {
 		return "", errSidecarTooBig
 	}
 	return strings.TrimSpace(string(b)), nil
-}
-
-// writeSidecar replaces the destination atomically. Writing through the
-// existing name would truncate an inode that may have other links, including
-// one outside the scanned tree.
-func writeSidecar(path, body string) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".treecheck-sidecar-")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	if _, err := f.WriteString(body); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Chmod(0o644); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }
 
 // progressFn is called with bytes hashed so far for the file in flight, which
@@ -260,17 +244,19 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 	}
 	// A sidecar destination that is a link would write through it to a file
 	// outside the scanned tree. Refuse it rather than following the link.
-	if fi, err := os.Lstat(sidecar); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		v.Token, v.Outcome = TokenIOError, OutcomeIOError
-		v.Detail = []string{"sidecar destination is a symbolic link"}
-		return v
+	if fi, err := os.Lstat(sidecar); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || hardLinked(fi) {
+			v.Token, v.Outcome = TokenIOError, OutcomeIOError
+			v.Detail = []string{"sidecar destination is linked elsewhere"}
+			return v
+		}
 	} else if err != nil && !os.IsNotExist(err) {
 		v.Token, v.Outcome = TokenIOError, OutcomeIOError
 		v.Detail = []string{"sidecar destination could not be examined"}
 		v.Err = err
 		return v
 	}
-	if err := writeSidecar(sidecar, current+"\n"); err != nil {
+	if err := os.WriteFile(sidecar, []byte(current+"\n"), 0o644); err != nil {
 		v.Token, v.Outcome = TokenIOError, OutcomeIOError
 		v.Detail = []string{"sidecar could not be written"}
 		v.Err = err
