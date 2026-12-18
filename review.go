@@ -12,6 +12,8 @@ import (
 // screen is to go through them.
 type Failure struct {
 	Path               string
+	CheckPath          string
+	CheckedDiffers     bool
 	Token              string
 	Outcome            Outcome
 	Detail             []string
@@ -39,9 +41,13 @@ type forensics struct {
 
 func gather(f Failure) forensics {
 	var fo forensics
-	side := f.Path + hashExt
+	target := f.CheckPath
+	if target == "" {
+		target = f.Path
+	}
+	side := target + hashExt
 
-	if fi, err := os.Lstat(f.Path); err == nil {
+	if fi, err := os.Lstat(target); err == nil {
 		fo.fileOK = true
 		fo.fileSize, fo.fileMode, fo.fileMod = fi.Size(), fi.Mode(), fi.ModTime()
 	} else {
@@ -116,7 +122,7 @@ func assess(f Failure, fo forensics) []string {
 		}
 	case OutcomeIOError:
 		if fo.fileErr != nil {
-			return []string{"the file could not be examined: " + fo.fileErr.Error()}
+			return []string{"the file could not be examined: " + displayPath(fo.fileErr.Error())}
 		}
 		if !fo.fileOK {
 			return []string{"the file is gone"}
@@ -129,7 +135,7 @@ func assess(f Failure, fo forensics) []string {
 		}
 		if f.Err != nil {
 			return []string{
-				"the read failed: " + f.Err.Error(),
+				"the read failed: " + displayPath(f.Err.Error()),
 				"readable by permission but not in fact readable: suspect the device",
 			}
 		}
@@ -160,7 +166,7 @@ func assess(f Failure, fo forensics) []string {
 // results is everything the view needs to describe a finished run.
 type results struct {
 	counts  *Counters
-	root    string
+	roots   []string
 	mode    string
 	elapsed int64
 	status  int
@@ -184,7 +190,7 @@ func runResults(d *Display, res results) {
 func runReviewStandalone(out *os.File, c *colors, jobs int, res results) {
 	rows, cols := terminalSize(out)
 	d := NewDisplay(NewRenderer(out), c, jobs, res.counts.Scanned, 0,
-		res.root, res.mode, true)
+		res.roots, res.mode, true)
 	d.screen = NewScreen(out, rows, cols)
 	d.screen.Enter()
 	defer d.screen.Leave()
@@ -241,6 +247,10 @@ func readKeys(d *Display) {
 				d.ToggleExpanded()
 			case keyFocus:
 				d.CycleFocus()
+			case keyView:
+				d.ToggleView()
+			case keyLeft, keyRight:
+				d.ToggleFolder()
 			}
 		}
 	}
@@ -260,6 +270,9 @@ const (
 	keyPause
 	keyBand
 	keyFocus
+	keyView
+	keyLeft
+	keyRight
 )
 
 // decodeKeys consumes every complete key in buf and returns what is left: an
@@ -314,6 +327,10 @@ func decodeOne(buf []byte) (key, int) {
 		return keyUp, 3
 	case 'B':
 		return keyDown, 3
+	case 'C':
+		return keyRight, 3
+	case 'D':
+		return keyLeft, 3
 	case 'H':
 		return keyHome, 3
 	case 'F':
@@ -344,6 +361,8 @@ func decodeByte(b byte) key {
 		return keyEnd
 	case 'p', 'P':
 		return keyPause
+	case 'v', 'V':
+		return keyView
 	case ' ':
 		return keyBand
 	case '\t':

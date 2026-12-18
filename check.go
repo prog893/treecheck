@@ -9,13 +9,15 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 )
 
 const hashExt = ".sha256"
 
 var (
-	errInterrupted   = errors.New("interrupted")
-	errSidecarTooBig = errors.New("sidecar is larger than a digest could be")
+	errInterrupted       = errors.New("interrupted")
+	errSidecarTooBig     = errors.New("sidecar is larger than a digest could be")
+	errSidecarNotRegular = errors.New("sidecar is not a regular file")
 )
 
 // isSHA256 decides whether a sidecar holds a digest.
@@ -45,11 +47,20 @@ func isSHA256(s string) bool {
 const maxSidecarBytes = 4096
 
 func readSidecar(p string) (string, error) {
-	f, err := os.Open(p)
+	// The opened handle is the subject of the type check: a path checked
+	// before opening could be replaced by a FIFO that blocks the read.
+	f, err := openSidecarForRead(p)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", errSidecarNotRegular
+	}
 	// One byte past the limit, so an oversized file is detected rather than
 	// silently truncated into something that might parse.
 	b, err := io.ReadAll(io.LimitReader(f, maxSidecarBytes+1))
@@ -111,10 +122,30 @@ func hashFile(ctx context.Context, path string, buf []byte, prog progressFn, gat
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// publishLocks gives each sidecar destination its own publication lock, so a
+// stalled write on one volume cannot block another.
+type publishLocks struct {
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
+
+func (p *publishLocks) lockFor(key string) *sync.Mutex {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.locks == nil {
+		p.locks = make(map[string]*sync.Mutex)
+	}
+	if p.locks[key] == nil {
+		p.locks[key] = &sync.Mutex{}
+	}
+	return p.locks[key]
+}
+
 type checkOpts struct {
 	create   bool
 	force    bool
 	noVerify bool
+	publish  *publishLocks
 }
 
 // checkFile is the whole per-file decision, returning the verdict to print and
@@ -178,8 +209,10 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 	// An existing sidecar is honoured unless -f was given: creating is for
 	// files that have none, and overwriting one silently would destroy the
 	// only record of what the file used to hash to.
+	hadSidecar := false
 	if !opts.force {
 		if stored, err := readSidecar(sidecar); err == nil {
+			hadSidecar = true
 			switch {
 			case stored != "" && !isSHA256(stored):
 				v.Token, v.Outcome = TokenMissing, OutcomeMissing
@@ -213,6 +246,11 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 			v.Token, v.Outcome = TokenMissing, OutcomeMissing
 			v.Detail = []string{"sidecar does not hold a SHA-256 digest"}
 			return v
+		} else if errors.Is(err, errSidecarNotRegular) {
+			v.Token, v.Outcome = TokenIOError, OutcomeIOError
+			v.Detail = []string{"sidecar is not a regular file"}
+			v.Err = err
+			return v
 		} else if !os.IsNotExist(err) {
 			v.Token, v.Outcome = TokenIOError, OutcomeIOError
 			v.Detail = []string{"sidecar could not be read"}
@@ -233,7 +271,104 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 		v.Err = err
 		return v
 	}
-	if err := os.WriteFile(sidecar, []byte(current+"\n"), 0o644); err != nil {
+	// One publisher at a time for sidecar destinations. Two overlapping roots
+	// can otherwise observe a missing sidecar and both write it.
+	if opts.publish != nil {
+		key := f.DestKey
+		if key == "" {
+			key = f.Path
+		}
+		mu := opts.publish.lockFor(key)
+		mu.Lock()
+		defer mu.Unlock()
+		// A queued publication must not start after cancellation.
+		if ctx.Err() != nil {
+			return Verdict{Path: f.Path, Size: f.Size}
+		}
+		// The no-overwrite decision is made under the publication lock,
+		// where a sidecar written by an overlapping root is visible.
+		if !opts.force {
+			body, err := readSidecar(sidecar)
+			if err == nil && isSHA256(body) {
+				v.Created = false
+				if opts.noVerify {
+					v.Token, v.Outcome = TokenSkipped, OutcomeUnverified
+					v.Detail = []string{"sidecar already exists, not verified"}
+				} else if strings.EqualFold(body, current) {
+					v.Token, v.Outcome = TokenOK, OutcomeOK
+				} else {
+					v.Token, v.Outcome = TokenMismatch, OutcomeMismatch
+					v.Detail = []string{"recorded " + body, "now      " + current}
+					v.Recorded, v.Computed = body, current
+				}
+				return v
+			}
+			// A reread that fails for any reason other than absence or an
+			// oversized digest cannot authorize a replacement.
+			if err != nil && !os.IsNotExist(err) && !errors.Is(err, errSidecarTooBig) {
+				v.Token, v.Outcome = TokenIOError, OutcomeIOError
+				v.Detail = []string{"sidecar could not be read"}
+				v.Err = err
+				return v
+			}
+			// A sidecar whose contents are now present but unusable is not
+			// ours to replace, even if it was empty at the first read.
+			if err == nil && body != "" {
+				v.Token, v.Outcome = TokenMissing, OutcomeMissing
+				v.Detail = []string{"sidecar does not hold a SHA-256 digest"}
+				return v
+			}
+			if errors.Is(err, errSidecarTooBig) {
+				v.Token, v.Outcome = TokenMissing, OutcomeMissing
+				v.Detail = []string{"sidecar does not hold a SHA-256 digest"}
+				return v
+			}
+			// A sidecar that appeared during hashing is not ours to replace.
+			if !hadSidecar && err == nil {
+				v.Token, v.Outcome = TokenMissing, OutcomeMissing
+				v.Detail = []string{"sidecar does not hold a SHA-256 digest"}
+				return v
+			}
+		}
+	}
+	// A sidecar destination that is a link would write through it to a file
+	// outside the scanned tree. Refuse it rather than following the link.
+	if fi, err := os.Lstat(sidecar); err == nil {
+		if !fi.Mode().IsRegular() || hardLinked(fi) {
+			v.Token, v.Outcome = TokenIOError, OutcomeIOError
+			v.Detail = []string{"sidecar destination is not a private regular file"}
+			return v
+		}
+	} else if err != nil && !os.IsNotExist(err) {
+		v.Token, v.Outcome = TokenIOError, OutcomeIOError
+		v.Detail = []string{"sidecar destination could not be examined"}
+		v.Err = err
+		return v
+	}
+	sf, err := openSidecarForWrite(sidecar)
+	if err == nil {
+		// Validate the opened entry before truncating it: the pathname
+		// checked above can be replaced between the two operations.
+		of, serr := sf.Stat()
+		if serr != nil || !of.Mode().IsRegular() || hardLinked(of) {
+			err = errSidecarNotRegular
+			if serr != nil {
+				err = serr
+			}
+		} else {
+			err = sf.Truncate(0)
+		}
+	}
+	if err == nil {
+		_, err = sf.WriteString(current + "\n")
+	}
+	if sf != nil {
+		cerr := sf.Close()
+		if err == nil {
+			err = cerr
+		}
+	}
+	if err != nil {
 		v.Token, v.Outcome = TokenIOError, OutcomeIOError
 		v.Detail = []string{"sidecar could not be written"}
 		v.Err = err

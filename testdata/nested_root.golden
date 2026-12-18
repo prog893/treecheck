@@ -1,0 +1,17 @@
+exit: 0
+--- stdout ---
+Mode: Verify only | Dir: ROOT | Depth: unlimited
+
+ok       ROOT/f1.bin
+ok       ROOT/sub/f2.bin
+
+Scanned:         2 files
+Verified:        2
+Mismatched:      0
+Missing/empty:   0
+I/O errors:      0
+Elapsed:         X
+✓ Completed successfully
+--- stderr ---
+WARNING: keep   ROOT
+WARNING: drop   ROOT/sub

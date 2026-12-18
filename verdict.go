@@ -34,11 +34,14 @@ const verdictWidth = 8
 // Verdict is one file's result. Index is its position in the walk, which is
 // what lets results computed out of order be emitted in order.
 type Verdict struct {
-	Index   int
-	Path    string
-	Token   string
-	Detail  []string
-	Outcome Outcome
+	Index int
+	Path  string
+	// CheckPath is the path the checker actually opened. Path keeps the
+	// spelling the caller named for output and review.
+	CheckPath string
+	Token     string
+	Detail    []string
+	Outcome   Outcome
 	// Created records that this run wrote a sidecar, independently of the
 	// outcome: a creation that failed its read-back is still a creation.
 	Created bool
@@ -68,6 +71,9 @@ func (v Verdict) Render(c *colors) []string {
 		tok = padRight(v.Token, verdictWidth)
 	}
 	lines := []string{tok + " " + displayPath(v.Path)}
+	if v.CheckPath != "" && !samePath(v.CheckPath, v.Path) {
+		lines = append(lines, padRight("", verdictWidth)+" checked: "+displayPath(v.CheckPath))
+	}
 	for _, d := range v.Detail {
 		if d == "" {
 			continue

@@ -24,7 +24,7 @@ func fakeDisplay(jobs int) *Display {
 		panic(err)
 	}
 	d := NewDisplay(NewRenderer(devnull), newColors(false), jobs, 1949, 29*tib/10,
-		"/Volumes/Media", "Verify only", true)
+		[]string{"/synthetic/vol1"}, "Verify only", true)
 	d.start = time.Now().Add(-62 * time.Second)
 	d.doneFiles.Store(171)
 	d.doneBytes.Store(12 * tib / 10)
@@ -38,22 +38,22 @@ func fakeDisplay(jobs int) *Display {
 		}
 		s.active.Store(true)
 		s.path.Store([]string{
-			"/Volumes/Media/A008_07091214_C071.braw",
-			"/Volumes/Media/A008_07091214_C072.braw",
-			"/Volumes/Media/B002_0709_C003.mov",
-			"/Volumes/Media/very/deeply/nested/path/that/goes/on/C004.mov",
-			"/Volumes/Media/short.mov",
+			"/synthetic/vol1/reel_alpha_0709_C071.bin",
+			"/synthetic/vol1/reel_alpha_0709_C072.bin",
+			"/synthetic/vol1/reel_beta_0709_C003.bin",
+			"/synthetic/vol1/very/deeply/nested/path/that/goes/on/C004.bin",
+			"/synthetic/vol1/short.bin",
 		}[i%5])
-		s.size.Store(int64(21*gib/10) >> uint(i%3))
+		s.size.Store((21 * gib / 10) >> uint(i%3))
 		s.done.Store(s.size.Load() * int64(20+i*17) / 100)
 	}
 	d.recent = []recentLine{
-		{OutcomeOK, "ok       /Volumes/Media/A008_07091214_C068.braw"},
-		{OutcomeOK, "ok       /Volumes/Media/A008_07091214_C069.braw"},
-		{OutcomeMismatch, "MISMATCH /Volumes/Media/A008_07091214_C070.braw"},
+		{OutcomeOK, "ok       /synthetic/vol1/reel_alpha_0709_C068.bin"},
+		{OutcomeOK, "ok       /synthetic/vol1/reel_alpha_0709_C069.bin"},
+		{OutcomeMismatch, "MISMATCH /synthetic/vol1/reel_alpha_0709_C070.bin"},
 		{OutcomeMismatch, "         recorded 8516299eda3b1cf414041e1e695c9338692dee6af8de11ec68000bde8ebdf0fd"},
 		{OutcomeMismatch, "         now      b6f00f283e24783b68eb63deb8c6f492dfafd29a45a11fa7c2725869596f81f4"},
-		{OutcomeOK, "ok       /Volumes/Media/B002_0709_C002.mov"},
+		{OutcomeOK, "ok       /synthetic/vol1/reel_beta_0709_C002.bin"},
 	}
 	d.rateHist = []int64{120, 180, 240, 310, 290, 340, 360, 355, 210, 90, 150, 280, 340, 350}
 	for i := range d.rateHist {
@@ -402,7 +402,7 @@ func failureSet(outcomes ...Outcome) *Display {
 		}
 		n.Add(Verdict{Path: "/root/f" + itoa(i) + ".bin", Outcome: o, Token: tok})
 	}
-	d.ShowResults(results{counts: n, root: "/root", status: 1})
+	d.ShowResults(results{counts: n, roots: []string{"/synthetic/vol1"}, status: 1})
 	return d
 }
 

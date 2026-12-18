@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -10,24 +12,51 @@ import (
 // fakeResults builds a Display already in its results state, which is what the
 // post-run view renders from now that the live view and the results view share
 // one frame.
+func TestAssessSanitizesErrorText(t *testing.T) {
+	f := Failure{Outcome: OutcomeIOError, Err: errors.New("bad\033[2Jname")}
+	for _, line := range assess(f, forensics{fileOK: true, fileMode: 0o644}) {
+		if strings.ContainsRune(line, '\033') {
+			t.Errorf("assessment carries a control byte: %q", line)
+		}
+	}
+}
+
+func TestGatherUsesCheckedPath(t *testing.T) {
+	real := filepath.Join(t.TempDir(), "f.bin")
+	if err := os.WriteFile(real, []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(real+hashExt, []byte(sha256Hex("one")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fo := gather(Failure{
+		Path:      "/synthetic/alias/f.bin",
+		CheckPath: real,
+		Outcome:   OutcomeMismatch,
+	})
+	if !fo.fileOK || !fo.sideOK {
+		t.Errorf("forensics did not open the checked path: %+v", fo)
+	}
+}
+
 func fakeResults(n int) *Display {
 	fs := make([]Failure, 0, n)
 	for i := 0; i < n; i++ {
 		switch i % 3 {
 		case 0:
 			fs = append(fs, Failure{
-				Path: "/Volumes/Media/A00" + itoa(i) + ".braw", Token: TokenMismatch,
+				Path: "/synthetic/vol1/alpha" + itoa(i) + ".bin", Token: TokenMismatch,
 				Outcome: OutcomeMismatch, Size: 2 << 30,
 				Recorded: strings.Repeat("a", 64), Computed: strings.Repeat("b", 64),
 			})
 		case 1:
 			fs = append(fs, Failure{
-				Path: "/Volumes/Media/B00" + itoa(i) + ".mov", Token: TokenIOError,
+				Path: "/synthetic/vol1/beta" + itoa(i) + ".bin", Token: TokenIOError,
 				Outcome: OutcomeIOError, Err: os.ErrPermission,
 			})
 		default:
 			fs = append(fs, Failure{
-				Path: "/Volumes/Media/C00" + itoa(i) + ".mxf", Token: TokenMissing,
+				Path: "/synthetic/vol1/gamma" + itoa(i) + ".bin", Token: TokenMissing,
 				Outcome: OutcomeMissing,
 			})
 		}
@@ -39,7 +68,7 @@ func fakeResults(n int) *Display {
 		panic(err)
 	}
 	d := NewDisplay(NewRenderer(devnull), newColors(false), 4, 500, 0,
-		"/Volumes/Media", "Verify only", true)
+		[]string{"/synthetic/vol1"}, "Verify only", true)
 	d.ShowResults(results{
 		counts: &Counters{
 			Scanned: 500, OK: 500 - n, Failures: fs,
@@ -47,7 +76,7 @@ func fakeResults(n int) *Display {
 			IOErr:    countOutcome(fs, OutcomeIOError),
 			Missing:  countOutcome(fs, OutcomeMissing),
 		},
-		root:    "/Volumes/Media",
+		roots:   []string{"/synthetic/vol1"},
 		mode:    "Verify only",
 		elapsed: 62,
 		status:  1,

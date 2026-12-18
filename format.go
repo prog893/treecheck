@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -28,6 +29,38 @@ func displayPath(p string) string {
 		}
 	}
 	return b.String()
+}
+
+// samePath reports whether two spellings name the same file. Paths that differ
+// only by symlinked ancestors are equivalent and must not produce a second
+// "checked" line in the verdict stream.
+func samePath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	// A relative operand and its absolute checked path name one file.
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA == nil {
+		a = absA
+	}
+	if errB == nil {
+		b = absB
+	}
+	if errA == nil && errB == nil && filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	// When the working directory has been removed, Abs cannot normalize a
+	// relative spelling. An absolute checked path is still comparable.
+	ra, err := filepath.EvalSymlinks(a)
+	if err != nil {
+		return false
+	}
+	rb, err := filepath.EvalSymlinks(b)
+	if err != nil {
+		return false
+	}
+	return filepath.Clean(ra) == filepath.Clean(rb)
 }
 
 // humanBytes renders a byte count to one decimal place in binary units. The

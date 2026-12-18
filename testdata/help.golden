@@ -1,9 +1,9 @@
 exit: 0
 --- stdout ---
-Usage: treecheck [OPTIONS] <directory>
+Usage: treecheck [OPTIONS] <directory> [directory...]
 
-Walks <directory> and checks every file against its .sha256 sidecar,
-reporting anything whose contents no longer match. Recursive by default.
+Walks every named directory and checks each file against its .sha256
+sidecar, reporting anything whose contents no longer match. Recursive by default.
 Never modifies, moves or deletes your data.
 
 OPTIONS:
@@ -32,14 +32,17 @@ KEYS (on a terminal, unless --log):
   tab             Move focus between the log, the filter and the file list
   up, down, j, k  Scroll or select in the focused pane (PgUp, PgDn, g, G too)
   space           Show or hide the worker rows while scanning
+  left, right     Collapse or expand a folder in tree view
   p               Pause or resume the hashing
+  v               Toggle between tree and log views
   q               Stop and exit
 
 EXAMPLES:
-  treecheck /Volumes/Media                   Verify the whole tree
-  treecheck -c /Volumes/Media                Create missing sidecars, verify rest
-  treecheck -cn /Volumes/Media               Create only, skip verification
-  treecheck --no-recurse /Volumes/Media      Top level only
-  treecheck -e "temp,cache" /Volumes/Media   Skip those directories
-  treecheck --strict /Volumes/Media          Missing sidecars are failures too
+  treecheck /data/vol1                       Verify the whole tree
+  treecheck -c /data/vol1                    Create missing sidecars, verify rest
+  treecheck -cn /data/vol1                   Create only, skip verification
+  treecheck --no-recurse /data/vol1          Top level only
+  treecheck -e "temp,cache" /data/vol1       Skip those directories
+  treecheck --strict /data/vol1              Missing sidecars are failures too
+  treecheck /data/vol1 /data/vol2            Check two roots in one view
 --- stderr ---
