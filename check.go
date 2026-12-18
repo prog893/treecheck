@@ -122,11 +122,30 @@ func hashFile(ctx context.Context, path string, buf []byte, prog progressFn, gat
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// publishLocks gives each sidecar destination its own publication lock, so a
+// stalled write on one volume cannot block another.
+type publishLocks struct {
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
+
+func (p *publishLocks) lockFor(key string) *sync.Mutex {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.locks == nil {
+		p.locks = make(map[string]*sync.Mutex)
+	}
+	if p.locks[key] == nil {
+		p.locks[key] = &sync.Mutex{}
+	}
+	return p.locks[key]
+}
+
 type checkOpts struct {
-	create    bool
-	force     bool
-	noVerify  bool
-	publishMu *sync.Mutex
+	create   bool
+	force    bool
+	noVerify bool
+	publish  *publishLocks
 }
 
 // checkFile is the whole per-file decision, returning the verdict to print and
@@ -252,9 +271,28 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 	}
 	// One publisher at a time for sidecar destinations. Two overlapping roots
 	// can otherwise observe a missing sidecar and both write it.
-	if opts.publishMu != nil {
-		opts.publishMu.Lock()
-		defer opts.publishMu.Unlock()
+	if opts.publish != nil {
+		key := f.DestKey
+		if key == "" {
+			key = f.Path
+		}
+		mu := opts.publish.lockFor(key)
+		mu.Lock()
+		defer mu.Unlock()
+		// A queued publication must not start after cancellation.
+		if ctx.Err() != nil {
+			return Verdict{Path: f.Path, Size: f.Size}
+		}
+		// The no-overwrite decision is made under the publication lock,
+		// where a sidecar written by an overlapping root is visible.
+		if !opts.force {
+			if body, err := readSidecar(sidecar); err == nil && isSHA256(body) {
+				v.Token, v.Outcome = TokenSkipped, OutcomeUnverified
+				v.Detail = []string{"sidecar already exists, not verified"}
+				v.Created = false
+				return v
+			}
+		}
 	}
 	// A sidecar destination that is a link would write through it to a file
 	// outside the scanned tree. Refuse it rather than following the link.

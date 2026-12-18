@@ -347,6 +347,14 @@ func run(argv []string, stdout, stderr *os.File) int {
 				lines = append(lines, "keep   "+displayPath(keeper), "drop   "+displayPath(d.given))
 			}
 			if fullScreen {
+				// The modal clips lines without telling the operator. Show
+				// the omitted count instead of approving a hidden scope.
+				rows, _ := terminalSize(stdout)
+				if room := rows - 5; room > 0 && len(lines) > room {
+					omitted := len(lines) - (room - 1)
+					lines = append(lines[:room-1:room-1],
+						fmt.Sprintf("... and %d more folds", omitted))
+				}
 				choice := confirmChoice(stdout, c, "nested roots", lines,
 					[]string{"OK", "Cancel"}, &interrupted)
 				if interrupted.Load() {
@@ -677,7 +685,7 @@ func runWorkers(ctx context.Context, files []File, o *options, disp *Display, ga
 		f   File
 	}
 	jobs := make(chan job, o.jobs*2)
-	publishMu := &sync.Mutex{}
+	publish := &publishLocks{}
 
 	var wg sync.WaitGroup
 	for wi := 0; wi < o.jobs; wi++ {
@@ -686,7 +694,7 @@ func runWorkers(ctx context.Context, files []File, o *options, disp *Display, ga
 			defer wg.Done()
 			buf := make([]byte, 1<<20)
 			opts := checkOpts{create: o.create, force: o.force,
-				noVerify: o.noVerify, publishMu: publishMu}
+				noVerify: o.noVerify, publish: publish}
 			for j := range jobs {
 				select {
 				case <-ctx.Done():

@@ -42,6 +42,15 @@ func confirmChoice(out *os.File, c *colors, title string, lines []string, button
 	close(quit)
 	<-done
 	signal.Stop(sigc)
-	sc.Leave()
-	return choice
+	for {
+		select {
+		case <-sigc:
+			if interrupted != nil {
+				interrupted.Store(true)
+			}
+		default:
+			sc.Leave()
+			return choice
+		}
+	}
 }
