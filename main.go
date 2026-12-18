@@ -336,7 +336,8 @@ func run(argv []string, stdout, stderr *os.File) int {
 			for _, d := range nested {
 				keeper := ""
 				for _, k := range roots {
-					if rootContains(k.resolved, d.resolved) {
+					if walkCovers(k.resolved, d.resolved,
+						o.exclude, o.maxDepth, o.noDefaultExcludes) {
 						keeper = k.given
 						break
 					}
@@ -356,8 +357,11 @@ func run(argv []string, stdout, stderr *os.File) int {
 				}
 				if pairs := len(lines) / 2; pairs > roomPairs {
 					omitted := pairs - roomPairs
-					lines = append(lines[:roomPairs*2:roomPairs*2],
-						fmt.Sprintf("... and %d more folds", omitted))
+					// Keep every pair in the list so a resize can reveal more,
+					// and put the count first so clipping cannot hide it.
+					lines = append([]string{
+						fmt.Sprintf("... and %d more folds", omitted),
+					}, lines...)
 				}
 				choice := confirmChoice(stdout, c, "nested roots", lines,
 					[]string{"OK", "Cancel"}, &interrupted)

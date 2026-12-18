@@ -43,6 +43,8 @@ func confirmChoice(out *os.File, c *colors, title string, lines []string, button
 	choice := askModalCancel(sc, c, title, lines, buttons, cancel)
 	close(quit)
 	<-done
+	sc.Leave()
+	signal.Stop(sigc)
 	for {
 		select {
 		case <-sigc:
@@ -50,8 +52,6 @@ func confirmChoice(out *os.File, c *colors, title string, lines []string, button
 				interrupted.Store(true)
 			}
 		default:
-			sc.Leave()
-			signal.Stop(sigc)
 			return choice
 		}
 	}

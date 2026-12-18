@@ -209,8 +209,10 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 	// An existing sidecar is honoured unless -f was given: creating is for
 	// files that have none, and overwriting one silently would destroy the
 	// only record of what the file used to hash to.
+	hadSidecar := false
 	if !opts.force {
 		if stored, err := readSidecar(sidecar); err == nil {
+			hadSidecar = true
 			switch {
 			case stored != "" && !isSHA256(stored):
 				v.Token, v.Outcome = TokenMissing, OutcomeMissing
@@ -286,7 +288,8 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 		// The no-overwrite decision is made under the publication lock,
 		// where a sidecar written by an overlapping root is visible.
 		if !opts.force {
-			if body, err := readSidecar(sidecar); err == nil && isSHA256(body) {
+			body, err := readSidecar(sidecar)
+			if err == nil && isSHA256(body) {
 				v.Created = false
 				if opts.noVerify {
 					v.Token, v.Outcome = TokenSkipped, OutcomeUnverified
@@ -298,6 +301,13 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 					v.Detail = []string{"recorded " + body, "now      " + current}
 					v.Recorded, v.Computed = body, current
 				}
+				return v
+			}
+			// A sidecar that appeared during hashing is not ours to replace,
+			// even when its contents are unusable.
+			if !hadSidecar && (err == nil || errors.Is(err, errSidecarTooBig)) {
+				v.Token, v.Outcome = TokenMissing, OutcomeMissing
+				v.Detail = []string{"sidecar does not hold a SHA-256 digest"}
 				return v
 			}
 		}
