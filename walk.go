@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -40,15 +39,11 @@ type walkResult struct {
 }
 
 // walkTree enumerates one root's files to check, in byte order. displayRoot
-// is the path the caller named; walkRoot is the path actually traversed, which
-// differs only when the named root is a symbolic link.
+// is the path the caller named; walkRoot is the path actually traversed.
 //
-// Hidden entries are pruned, not filtered after the fact, unless the caller
-// passed an explicitly empty -e value. Descending into .Trashes,
-// .DocumentRevisions-V100 and friends is what breaks on a real volume: they
-// are unreadable, which turns an ordinary scan into a reported walk failure.
-// The root itself is never pruned, however it is named, so `treecheck ~/.config`
-// still walks.
+// Entries are read through open directory handles whose identity is checked
+// at open time. A directory replaced after the root was approved cannot swap
+// its contents into the inventory.
 func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, exclude []string, noDefaultExcludes bool, hashExt string) walkResult {
 	var res walkResult
 	rootClean := filepath.Clean(walkRoot)
@@ -62,103 +57,99 @@ func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, 
 	}
 
 	var firstErr error
-	err := filepath.WalkDir(rootClean, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			// The root failing is fatal; anything deeper is a partial
-			// traversal, which is still a failure but lets the rest be
-			// reported. Either way the run cannot come back clean.
-			if firstErr == nil {
-				firstErr = err
-			}
-			if p == rootClean {
-				return err
-			}
-			if d != nil && d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
+	note := func(err error) {
+		if firstErr == nil {
+			firstErr = err
 		}
-		if p == rootClean {
-			// Use the entry WalkDir actually classified. A second lookup that
-			// follows links would accept a root the walker will not descend.
-			if d == nil || !d.IsDir() {
-				if firstErr == nil {
-					firstErr = fmt.Errorf("root is not a directory: %s", rootClean)
-				}
-				return fs.SkipAll
-			}
-			if rootInfo != nil {
-				fi, serr := d.Info()
-				if serr != nil || !os.SameFile(rootInfo, fi) {
-					if firstErr == nil {
-						firstErr = fmt.Errorf("root changed: %s", rootClean)
-					}
-					return fs.SkipAll
-				}
-			}
-			return nil
-		}
-		name := d.Name()
-		if !noDefaultExcludes && strings.HasPrefix(name, ".") && len(name) > 1 {
-			if d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		rel, rerr := filepath.Rel(rootClean, p)
-		if rerr != nil {
-			return nil
-		}
-		depth := len(strings.Split(rel, string(filepath.Separator)))
-		if d.IsDir() {
-			if excl[name] {
-				return fs.SkipDir
-			}
-			// This prune is what enforces --max-depth, not merely an
-			// optimization on top of a second check: a directory at the
-			// limit is never entered, so nothing below it is visited.
-			// Filtering files by depth afterwards would give the same
-			// answer while still descending the whole tree, and two
-			// checks enforcing one rule means either can rot unnoticed.
-			if maxDepth > 0 && depth >= maxDepth {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		res.Total++
-		if strings.HasSuffix(name, hashExt) {
-			res.Sidecars = append(res.Sidecars, p)
-			return nil
-		}
-		// A failed Info leaves the file in the walk with no weight at all,
-		// which skews the percentage and the estimate. The stat is worth one
-		// retry before accepting that.
-		var size int64
-		if info, ierr := d.Info(); ierr == nil {
-			size = info.Size()
-		} else {
-			size = statSize(p)
-		}
-		// A symlink root is walked through its target, but the path printed
-		// and grouped must still begin with the root the caller named.
-		shown := p
-		if displayClean != rootClean {
-			shown = filepath.Join(displayClean, rel)
-		}
-		res.Files = append(res.Files, File{
-			Path: shown, Rel: rel, Size: size, CheckPath: shown,
-		})
-		res.Bytes += size
-		return nil
-	})
-	if err != nil && firstErr == nil {
-		firstErr = err
 	}
-	res.Err = firstErr
 
+	root, err := openNoFollow(rootClean)
+	if err != nil {
+		res.Err = err
+		return res
+	}
+	defer root.Close()
+	fi, err := root.Stat()
+	if err != nil || !fi.IsDir() {
+		res.Err = fmt.Errorf("root is not a directory: %s", rootClean)
+		return res
+	}
+	if rootInfo != nil && !os.SameFile(rootInfo, fi) {
+		res.Err = fmt.Errorf("root changed: %s", rootClean)
+		return res
+	}
+
+	var visit func(string, *os.File, int)
+	visit = func(dirPath string, dir *os.File, depth int) {
+		entries, err := dir.ReadDir(-1)
+		if err != nil {
+			note(err)
+			return
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			return entries[i].Name() < entries[j].Name()
+		})
+		for _, e := range entries {
+			name := e.Name()
+			p := filepath.Join(dirPath, name)
+			if strings.HasPrefix(name, ".") && len(name) > 1 && !noDefaultExcludes {
+				continue
+			}
+			// Links are never followed: this is what makes cycles impossible.
+			if e.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			if e.IsDir() {
+				if excl[name] || (maxDepth > 0 && depth+1 >= maxDepth) {
+					continue
+				}
+				child, err := openNoFollow(p)
+				if err != nil {
+					note(err)
+					continue
+				}
+				cfi, err := child.Stat()
+				entryInfo, infoErr := e.Info()
+				if err != nil || !cfi.IsDir() || infoErr != nil || !os.SameFile(cfi, entryInfo) {
+					child.Close()
+					note(fmt.Errorf("directory changed: %s", p))
+					continue
+				}
+				visit(p, child, depth+1)
+				child.Close()
+				continue
+			}
+			if !e.Type().IsRegular() {
+				continue
+			}
+			res.Total++
+			if strings.HasSuffix(name, hashExt) {
+				res.Sidecars = append(res.Sidecars, p)
+				continue
+			}
+			var size int64
+			if info, ierr := e.Info(); ierr == nil {
+				size = info.Size()
+			} else {
+				size = statSize(p)
+			}
+			rel, rerr := filepath.Rel(rootClean, p)
+			if rerr != nil {
+				continue
+			}
+			shown := p
+			if displayClean != rootClean {
+				shown = filepath.Join(displayClean, rel)
+			}
+			res.Files = append(res.Files, File{
+				Path: shown, Rel: rel, Size: size, CheckPath: p,
+			})
+			res.Bytes += size
+		}
+	}
+	visit(rootClean, root, 0)
+
+	res.Err = firstErr
 	// Byte order, matching LC_ALL=C, so two runs over one tree can be diffed
 	// against each other and both engines stay in step.
 	sort.Slice(res.Files, func(i, j int) bool { return res.Files[i].Path < res.Files[j].Path })

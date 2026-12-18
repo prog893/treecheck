@@ -46,7 +46,9 @@ func isSHA256(s string) bool {
 const maxSidecarBytes = 4096
 
 func readSidecar(p string) (string, error) {
-	fi, err := os.Lstat(p)
+	// Stat follows a stable link to a digest, which read-only verification
+	// has always supported, while still refusing FIFOs that could block.
+	fi, err := os.Stat(p)
 	if err != nil {
 		return "", err
 	}
