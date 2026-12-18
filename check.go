@@ -303,6 +303,14 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 				}
 				return v
 			}
+			// A reread that fails for any reason other than absence or an
+			// oversized digest cannot authorize a replacement.
+			if err != nil && !os.IsNotExist(err) && !errors.Is(err, errSidecarTooBig) {
+				v.Token, v.Outcome = TokenIOError, OutcomeIOError
+				v.Detail = []string{"sidecar could not be read"}
+				v.Err = err
+				return v
+			}
 			// A sidecar that appeared during hashing is not ours to replace,
 			// even when its contents are unusable.
 			if !hadSidecar && (err == nil || errors.Is(err, errSidecarTooBig)) {

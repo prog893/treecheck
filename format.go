@@ -38,6 +38,13 @@ func samePath(a, b string) bool {
 	if a == b {
 		return true
 	}
+	// A relative operand and its absolute checked path name one file.
+	if abs, err := filepath.Abs(a); err == nil {
+		a = abs
+	}
+	if abs, err := filepath.Abs(b); err == nil {
+		b = abs
+	}
 	ra, err := filepath.EvalSymlinks(a)
 	if err != nil {
 		return false
