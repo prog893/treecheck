@@ -836,7 +836,7 @@ func (d *Display) detailPane(h, w int, f Failure) []string {
 			}
 		}
 	}
-	if f.CheckPath != "" && !samePath(f.CheckPath, f.Path) {
+	if f.CheckedDiffers {
 		out = append(out, "")
 		add("checked   %s", displayPath(f.CheckPath))
 	}

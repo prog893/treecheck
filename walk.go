@@ -22,11 +22,14 @@ type File struct {
 	Rel       string
 	Size      int64
 	CheckPath string
+	// DestKey identifies the sidecar destination by the directory handle
+	// used during enumeration and the entry name, not by a later path lookup.
+	DestKey string
 }
 
 type walkResult struct {
 	Files    []File
-	Sidecars []string
+	Sidecars map[string]bool
 	// Total counts every file the walk could have reached, so subtracting
 	// the number checked reports what was passed over and why.
 	Total int
@@ -46,6 +49,7 @@ type walkResult struct {
 // its contents into the inventory.
 func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, exclude []string, noDefaultExcludes bool, hashExt string) walkResult {
 	var res walkResult
+	res.Sidecars = make(map[string]bool)
 	rootClean := filepath.Clean(walkRoot)
 	displayClean := filepath.Clean(displayRoot)
 
@@ -81,6 +85,11 @@ func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, 
 
 	var visit func(string, *os.File, int)
 	visit = func(dirPath string, dir *os.File, depth int) {
+		dfi, serr := dir.Stat()
+		dirKey := ""
+		if serr == nil {
+			dirKey = fileKey(dfi)
+		}
 		entries, err := dir.ReadDir(-1)
 		if err != nil {
 			note(err)
@@ -126,7 +135,7 @@ func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, 
 			}
 			res.Total++
 			if strings.HasSuffix(name, hashExt) {
-				res.Sidecars = append(res.Sidecars, p)
+				res.Sidecars[dirKey+":"+name] = true
 				continue
 			}
 			var size int64
@@ -145,6 +154,7 @@ func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, 
 			}
 			res.Files = append(res.Files, File{
 				Path: shown, Rel: rel, Size: size, CheckPath: p,
+				DestKey: dirKey + ":" + name,
 			})
 			res.Bytes += size
 		}

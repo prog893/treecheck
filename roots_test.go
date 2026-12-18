@@ -68,8 +68,11 @@ func TestResolveRootsDedupesCaseVariantsOnInsensitiveVolumes(t *testing.T) {
 		t.Skip("volume is case sensitive")
 	}
 	roots := resolveRoots([]string{dir, upper})
-	if len(roots) != 1 {
-		t.Fatalf("got %d roots, want 1: %+v", len(roots), roots)
+	if len(roots) != 2 {
+		t.Fatalf("got %d roots, want both spellings retained: %+v", len(roots), roots)
+	}
+	if !sameName(filepath.Base(roots[0].clean), filepath.Base(roots[1].clean)) {
+		t.Errorf("case variants were not recognized: %+v", roots)
 	}
 }
 

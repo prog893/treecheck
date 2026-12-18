@@ -40,6 +40,24 @@ func TestMultipleRootsInOneRun(t *testing.T) {
 	}
 }
 
+func TestCaseVariantRootsDoNotDuplicateJobs(t *testing.T) {
+	root := tree{
+		files: map[string]string{"f1.bin": "one"},
+		seed:  []string{"f1.bin"},
+	}.build(t)
+	upper := filepath.Join(filepath.Dir(root), strings.ToUpper(filepath.Base(root)))
+	if _, err := os.Stat(upper); err != nil {
+		t.Skip("volume is case sensitive")
+	}
+	r := runCLI(t, "-j", "1", root, upper)
+	if r.code != 0 {
+		t.Fatalf("exit = %d, want 0\n%s\n%s", r.code, r.stdout, r.stderr)
+	}
+	if got := r.counter(t, "Scanned"); got != "1 file" {
+		t.Errorf("Scanned = %q, want 1 file", got)
+	}
+}
+
 func TestNestedRootsAreFoldedWithAWarning(t *testing.T) {
 	root := tree{
 		dirs:  []string{"child"},

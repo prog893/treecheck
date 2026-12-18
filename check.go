@@ -264,7 +264,22 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 	}
 	sf, err := openSidecarForWrite(sidecar)
 	if err == nil {
+		// Validate the opened entry before truncating it: the pathname
+		// checked above can be replaced between the two operations.
+		of, serr := sf.Stat()
+		if serr != nil || !of.Mode().IsRegular() || hardLinked(of) {
+			err = errSidecarNotRegular
+			if serr != nil {
+				err = serr
+			}
+		} else {
+			err = sf.Truncate(0)
+		}
+	}
+	if err == nil {
 		_, err = sf.WriteString(current + "\n")
+	}
+	if sf != nil {
 		cerr := sf.Close()
 		if err == nil {
 			err = cerr

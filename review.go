@@ -13,6 +13,7 @@ import (
 type Failure struct {
 	Path               string
 	CheckPath          string
+	CheckedDiffers     bool
 	Token              string
 	Outcome            Outcome
 	Detail             []string

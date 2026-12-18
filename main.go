@@ -457,15 +457,18 @@ func run(argv []string, stdout, stderr *os.File) int {
 			if path == "" {
 				path = f.Path
 			}
-			key := path
+			key := f.DestKey
+			if key == "" {
+				key = path
+			}
 			if seenFiles[key] {
 				continue
 			}
 			seenFiles[key] = true
 			w.Files = append(w.Files, f)
 		}
-		for _, p := range wr.Sidecars {
-			seenSidecars[p] = true
+		for key := range wr.Sidecars {
+			seenSidecars[key] = true
 		}
 	}
 	w.Total = len(w.Files) + len(seenSidecars)

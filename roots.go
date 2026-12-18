@@ -57,11 +57,12 @@ func resolveRoots(given []string) []rootSpec {
 		}
 		resolved, err := filepath.EvalSymlinks(clean)
 		if err != nil {
-			out = append(out, rootSpec{given: g, clean: clean, resolved: clean,
-				walk: clean, err: err})
-			continue
+			// A process inside a tree need not be able to search every
+			// ancestor from the root. Keep the lexical path in that case.
+			resolved = clean
+		} else {
+			resolved = filepath.Clean(resolved)
 		}
-		resolved = filepath.Clean(resolved)
 		fi, serr := os.Stat(resolved)
 		if serr != nil || !fi.IsDir() || !os.SameFile(li, fi) {
 			spec := rootSpec{given: g, clean: clean, resolved: resolved, walk: resolved}
@@ -77,7 +78,7 @@ func resolveRoots(given []string) []rootSpec {
 		// two jobs can never claim the same sidecar.
 		same := false
 		for _, prev := range out {
-			if prev.info != nil && os.SameFile(prev.info, fi) {
+			if prev.clean == clean {
 				same = true
 				break
 			}
