@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -43,6 +44,11 @@ func resolveRoots(given []string) []rootSpec {
 			continue
 		}
 		resolved = filepath.Clean(resolved)
+		if li, lerr := os.Lstat(clean); lerr == nil && li.Mode()&os.ModeSymlink != 0 {
+			out = append(out, rootSpec{given: g, clean: clean, resolved: resolved,
+				walk: resolved, err: fmt.Errorf("symbolic link root is not supported")})
+			continue
+		}
 		fi, serr := os.Stat(resolved)
 		if serr != nil || !fi.IsDir() {
 			spec := rootSpec{given: g, clean: clean, resolved: resolved, walk: resolved}

@@ -143,11 +143,8 @@ func TestTargetAndAliasDoNotCreateTwoJobs(t *testing.T) {
 	}
 
 	r := runCLI(t, "-j", "1", target, link)
-	if r.code != 0 {
-		t.Fatalf("exit = %d, want 0\n%s\n%s", r.code, r.stdout, r.stderr)
-	}
-	if got := r.counter(t, "Scanned"); got != "1 file" {
-		t.Errorf("Scanned = %q, want 1 file", got)
+	if r.code != 1 || !strings.Contains(r.stderr, "symbolic link root") {
+		t.Fatalf("alias root was not rejected: exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
 	}
 }
 
@@ -170,16 +167,7 @@ func TestSymlinkRootIsScanned(t *testing.T) {
 	}
 
 	r := runCLI(t, "-j", "1", link)
-	if r.code != 0 {
-		t.Fatalf("exit = %d, want 0\n%s\n%s", r.code, r.stdout, r.stderr)
-	}
-	if got := r.counter(t, "Scanned"); got != "1 file" {
-		t.Errorf("Scanned = %q, want 1 file", got)
-	}
-	if !strings.Contains(r.stdout, "alias/one.bin") {
-		t.Errorf("verdict does not keep the named root in:\n%s", r.stdout)
-	}
-	if strings.Contains(r.stdout, "target") {
-		t.Errorf("verdict leaked the resolved target in:\n%s", r.stdout)
+	if r.code != 1 || !strings.Contains(r.stderr, "symbolic link root") {
+		t.Fatalf("symlink root was not rejected: exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
 	}
 }

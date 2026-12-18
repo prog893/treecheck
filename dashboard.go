@@ -349,6 +349,9 @@ func (d *Display) treeLines(h, w int) []string {
 		if r.glyph == '-' {
 			status = d.c.dim(status)
 		}
+		if limit := w / 3; visibleLen(status) > limit {
+			status = truncVisible(status, limit)
+		}
 		room := w - visibleLen(prefix) - visibleLen(status) - 2
 		if room < 4 {
 			room = 4

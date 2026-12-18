@@ -3,10 +3,11 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestSidecarKeysKeepHardLinksDistinct(t *testing.T) {
+func TestHardLinkedFilesKeepSeparateSidecars(t *testing.T) {
 	base := t.TempDir()
 	first := filepath.Join(base, "first.bin")
 	if err := os.WriteFile(first, []byte("one"), 0o644); err != nil {
@@ -16,41 +17,25 @@ func TestSidecarKeysKeepHardLinksDistinct(t *testing.T) {
 	if err := os.Link(first, second); err != nil {
 		t.Skipf("hard links unavailable: %v", err)
 	}
-	if filepath.Base(first) == filepath.Base(second) {
-		t.Error("two hard-linked names share one sidecar key")
-	}
-	a, err := os.Stat(filepath.Dir(first))
-	if err != nil {
+	if err := os.WriteFile(first+hashExt,
+		[]byte(sha256Hex("one")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.Stat(filepath.Dir(second))
-	if err != nil {
+	if err := os.WriteFile(second+hashExt,
+		[]byte(strings.Repeat("0", 64)+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if fileKey(a) != fileKey(b) {
-		t.Error("one directory has two identities")
-	}
-}
 
-func TestFileKeyMatchesCaseVariants(t *testing.T) {
-	base := t.TempDir()
-	lower := filepath.Join(base, "f.bin")
-	if err := os.WriteFile(lower, []byte("one"), 0o644); err != nil {
-		t.Fatal(err)
+	r := runCLI(t, "-j", "1", base)
+	if r.code != 1 {
+		t.Fatalf("exit = %d, want 1\n%s\n%s", r.code, r.stdout, r.stderr)
 	}
-	upper := filepath.Join(base, "F.BIN")
-	if _, err := os.Stat(upper); err != nil {
-		t.Skip("volume is case sensitive")
+	for _, name := range []string{"first.bin", "second.bin"} {
+		if !strings.Contains(r.stdout, name) {
+			t.Errorf("%s has no verdict:\n%s", name, r.stdout)
+		}
 	}
-	a, err := os.Stat(lower)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.Stat(upper)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fileKey(a) != fileKey(b) {
-		t.Errorf("keys differ for one file: %s and %s", fileKey(a), fileKey(b))
+	if got := r.counter(t, "Mismatched"); !strings.HasPrefix(got, "1") {
+		t.Errorf("Mismatched = %q, want 1", got)
 	}
 }

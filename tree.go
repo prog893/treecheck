@@ -87,6 +87,17 @@ func newFileTree(files []File, roots []string) *fileTree {
 		t.roots = append(t.roots, n)
 		t.nodes[clean] = n
 	}
+	// Two roots can share a base name. Their nodes stay distinct by path, and
+	// the names then show enough of the path to tell them apart.
+	names := make(map[string]int, len(t.roots))
+	for _, n := range t.roots {
+		names[n.name]++
+	}
+	for _, n := range t.roots {
+		if names[n.name] > 1 {
+			n.name = displayPath(n.path)
+		}
+	}
 	for _, f := range files {
 		root, rel := bestRoot(t.roots, f.Path)
 		if root == nil {

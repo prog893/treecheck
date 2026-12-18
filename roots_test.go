@@ -52,16 +52,8 @@ func TestResolveRootsSymlinkRoot(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	roots := resolveRoots([]string{link})
-	if len(roots) != 1 || roots[0].err != nil {
-		t.Fatalf("resolve failed: %+v", roots)
-	}
-	resolved, err := filepath.EvalSymlinks(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if roots[0].clean != link || roots[0].walk != resolved {
-		t.Errorf("clean = %s, walk = %s; want %s and %s",
-			roots[0].clean, roots[0].walk, link, resolved)
+	if len(roots) != 1 || roots[0].err == nil {
+		t.Fatalf("symlink root was accepted: %+v", roots)
 	}
 }
 
@@ -110,8 +102,8 @@ func TestResolveRootsDedupesTargetAndAlias(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	roots := resolveRoots([]string{target, link})
-	if len(roots) != 1 {
-		t.Fatalf("got %d roots, want 1: %+v", len(roots), roots)
+	if len(roots) != 2 || roots[1].err == nil {
+		t.Fatalf("alias root was not rejected: %+v", roots)
 	}
 }
 

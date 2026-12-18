@@ -337,6 +337,9 @@ func run(argv []string, stdout, stderr *os.File) int {
 						break
 					}
 				}
+				if keeper == "" && len(roots) > 0 {
+					keeper = roots[0].given
+				}
 				lines = append(lines, "keep   "+displayPath(keeper), "drop   "+displayPath(d.given))
 			}
 			if fullScreen {
@@ -409,8 +412,9 @@ func run(argv []string, stdout, stderr *os.File) int {
 						displayPath(roots[i].given), walkRes[i].Err)
 				}
 			}
-			walkFailed = true
-			break
+			// No writes from a partial plan: a failed root means the run
+			// cannot speak for the whole tree, so stop before any worker.
+			return 1
 		}
 		msg := fmt.Sprintf("%s could not be read: %v",
 			roots[failed].given, walkRes[failed].Err)
@@ -438,6 +442,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 	out("\n")
 
 	var w walkResult
+	duplicates := 0
 	seenFiles := make(map[string]bool)
 	for _, wr := range walkRes {
 		for _, f := range wr.Files {
@@ -452,6 +457,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 				key = fileKey(di) + ":" + filepath.Base(path)
 			}
 			if seenFiles[key] {
+				duplicates++
 				continue
 			}
 			seenFiles[key] = true
@@ -460,6 +466,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 		w.Total += wr.Total
 		w.Bytes += wr.Bytes
 	}
+	w.Total -= duplicates
 	w.Bytes = 0
 	for _, f := range w.Files {
 		w.Bytes += f.Size
