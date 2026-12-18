@@ -330,27 +330,30 @@ func (d *Display) treeLines(h, w int) []string {
 			}
 		}
 		prefix := mark + strings.Repeat("  ", r.depth) + arrow + " "
-		var status string
+		statusMark := d.glyph(r.glyph)
+		if r.plus {
+			statusMark += "+"
+		}
+		var numeric string
 		if filtered {
-			status = itoa(r.matched) + d.glyph(r.glyph)
-			if r.plus {
-				status += "+"
-			}
+			numeric = itoa(r.matched)
 		} else {
-			pct := fmt.Sprintf("%d/%d %3.0f%%", r.done, r.total, r.pct*100)
+			numeric = fmt.Sprintf("%d/%d %3.0f%%", r.done, r.total, r.pct*100)
 			if r.done < r.total {
-				pct = d.c.dim(pct)
-			}
-			status = pct + " " + d.glyph(r.glyph)
-			if r.plus {
-				status += "+"
+				numeric = d.c.dim(numeric)
 			}
 		}
+		// The worst-state glyph is the reason to look at a folder, so it
+		// survives shortening; only the numbers give way.
+		if limit := w/3 - visibleLen(statusMark) - 1; visibleLen(numeric) > limit {
+			if limit < 1 {
+				limit = 1
+			}
+			numeric = truncVisible(numeric, limit)
+		}
+		status := numeric + " " + statusMark
 		if r.glyph == '-' {
 			status = d.c.dim(status)
-		}
-		if limit := w / 3; visibleLen(status) > limit {
-			status = truncVisible(status, limit)
 		}
 		room := w - visibleLen(prefix) - visibleLen(status) - 2
 		if room < 4 {
@@ -805,11 +808,7 @@ func (d *Display) detailPane(h, w int, f Failure) []string {
 	add := func(format string, args ...any) {
 		out = append(out, truncVisible(" "+fmt.Sprintf(format, args...), w))
 	}
-	label := displayPath(f.Path)
-	if f.CheckPath != "" && f.CheckPath != f.Path {
-		label += "  checked: " + displayPath(f.CheckPath)
-	}
-	add("%s", d.c.cyan(label))
+	add("%s", d.c.cyan(displayPath(f.Path)))
 	out = append(out, "")
 	if fo.fileOK {
 		add("file      %s   mode %v", exactBytes(fo.fileSize), fo.fileMode.Perm())
@@ -836,6 +835,10 @@ func (d *Display) detailPane(h, w int, f Failure) []string {
 				add("%s", a)
 			}
 		}
+	}
+	if f.CheckPath != "" && f.CheckPath != f.Path {
+		out = append(out, "")
+		add("checked   %s", displayPath(f.CheckPath))
 	}
 	return out
 }

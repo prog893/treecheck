@@ -95,7 +95,7 @@ EXAMPLES:
 func parseArgs(argv []string, stdout, stderr *os.File) (*options, int) {
 	o := &options{jobs: -1}
 	fail := func(format string, args ...any) {
-		fmt.Fprintf(stderr, "ERROR: "+format+"\n", args...)
+		fmt.Fprintf(stderr, "ERROR: %s\n", displayPath(fmt.Sprintf(format, args...)))
 	}
 	i := 0
 	needInt := func(flag string) (int, bool) {
@@ -249,7 +249,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 	}
 
 	fail := func(format string, args ...any) {
-		fmt.Fprintf(stderr, "ERROR: "+format+"\n", args...)
+		fmt.Fprintf(stderr, "ERROR: %s\n", displayPath(fmt.Sprintf(format, args...)))
 	}
 	tty := isTerminal(stdout)
 
@@ -409,12 +409,17 @@ func run(argv []string, stdout, stderr *os.File) int {
 			for i := range roots {
 				if walkRes[i].Err != nil {
 					fail("could not walk %s: %v",
-						displayPath(roots[i].given), walkRes[i].Err)
+						roots[i].given, walkRes[i].Err)
 				}
 			}
-			// No writes from a partial plan: a failed root means the run
-			// cannot speak for the whole tree, so stop before any worker.
-			return 1
+			// A create run must not write from a partial plan. Verification
+			// can still report the evidence from reachable files, marked
+			// partial by the exit status and the diagnostic above.
+			if o.create {
+				return 1
+			}
+			walkFailed = true
+			break
 		}
 		msg := fmt.Sprintf("%s could not be read: %v",
 			roots[failed].given, walkRes[failed].Err)
@@ -442,8 +447,8 @@ func run(argv []string, stdout, stderr *os.File) int {
 	out("\n")
 
 	var w walkResult
-	duplicates := 0
 	seenFiles := make(map[string]bool)
+	seenSidecars := make(map[string]bool)
 	for _, wr := range walkRes {
 		for _, f := range wr.Files {
 			// Two roots can name the same physical file by different paths.
@@ -457,16 +462,20 @@ func run(argv []string, stdout, stderr *os.File) int {
 				key = fileKey(di) + ":" + filepath.Base(path)
 			}
 			if seenFiles[key] {
-				duplicates++
 				continue
 			}
 			seenFiles[key] = true
 			w.Files = append(w.Files, f)
 		}
-		w.Total += wr.Total
-		w.Bytes += wr.Bytes
+		for _, p := range wr.Sidecars {
+			key := p
+			if di, err := os.Stat(filepath.Dir(p)); err == nil {
+				key = fileKey(di) + ":" + filepath.Base(p)
+			}
+			seenSidecars[key] = true
+		}
 	}
-	w.Total -= duplicates
+	w.Total = len(w.Files) + len(seenSidecars)
 	w.Bytes = 0
 	for _, f := range w.Files {
 		w.Bytes += f.Size

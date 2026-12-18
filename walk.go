@@ -26,7 +26,8 @@ type File struct {
 }
 
 type walkResult struct {
-	Files []File
+	Files    []File
+	Sidecars []string
 	// Total counts every file the walk could have reached, so subtracting
 	// the number checked reports what was passed over and why.
 	Total int
@@ -78,10 +79,16 @@ func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, 
 			return nil
 		}
 		if p == rootClean {
-			// The plan was approved against a particular directory instance.
-			// Refuse a successor replaced at the same pathname.
+			// Use the entry WalkDir actually classified. A second lookup that
+			// follows links would accept a root the walker will not descend.
+			if d == nil || !d.IsDir() {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("root is not a directory: %s", rootClean)
+				}
+				return fs.SkipAll
+			}
 			if rootInfo != nil {
-				fi, serr := os.Stat(rootClean)
+				fi, serr := d.Info()
 				if serr != nil || !os.SameFile(rootInfo, fi) {
 					if firstErr == nil {
 						firstErr = fmt.Errorf("root changed: %s", rootClean)
@@ -123,6 +130,7 @@ func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, 
 		}
 		res.Total++
 		if strings.HasSuffix(name, hashExt) {
+			res.Sidecars = append(res.Sidecars, p)
 			return nil
 		}
 		// A failed Info leaves the file in the walk with no weight at all,
@@ -141,7 +149,7 @@ func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, 
 			shown = filepath.Join(displayClean, rel)
 		}
 		res.Files = append(res.Files, File{
-			Path: shown, Rel: rel, Size: size, CheckPath: p,
+			Path: shown, Rel: rel, Size: size, CheckPath: shown,
 		})
 		res.Bytes += size
 		return nil
