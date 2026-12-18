@@ -350,9 +350,13 @@ func run(argv []string, stdout, stderr *os.File) int {
 				// The modal clips lines without telling the operator. Show
 				// the omitted count instead of approving a hidden scope.
 				rows, _ := terminalSize(stdout)
-				if room := rows - 5; room > 0 && len(lines) > room {
-					omitted := len(lines) - (room - 1)
-					lines = append(lines[:room-1:room-1],
+				roomPairs := (rows - 6) / 2
+				if roomPairs < 0 {
+					roomPairs = 0
+				}
+				if pairs := len(lines) / 2; pairs > roomPairs {
+					omitted := pairs - roomPairs
+					lines = append(lines[:roomPairs*2:roomPairs*2],
 						fmt.Sprintf("... and %d more folds", omitted))
 				}
 				choice := confirmChoice(stdout, c, "nested roots", lines,

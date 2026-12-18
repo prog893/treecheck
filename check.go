@@ -287,9 +287,17 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 		// where a sidecar written by an overlapping root is visible.
 		if !opts.force {
 			if body, err := readSidecar(sidecar); err == nil && isSHA256(body) {
-				v.Token, v.Outcome = TokenSkipped, OutcomeUnverified
-				v.Detail = []string{"sidecar already exists, not verified"}
 				v.Created = false
+				if opts.noVerify {
+					v.Token, v.Outcome = TokenSkipped, OutcomeUnverified
+					v.Detail = []string{"sidecar already exists, not verified"}
+				} else if strings.EqualFold(body, current) {
+					v.Token, v.Outcome = TokenOK, OutcomeOK
+				} else {
+					v.Token, v.Outcome = TokenMismatch, OutcomeMismatch
+					v.Detail = []string{"recorded " + body, "now      " + current}
+					v.Recorded, v.Computed = body, current
+				}
 				return v
 			}
 		}

@@ -19,10 +19,12 @@ const choiceInterrupted = -2
 func confirmChoice(out *os.File, c *colors, title string, lines []string, buttons []string, interrupted *atomic.Bool) int {
 	rows, cols := terminalSize(out)
 	sc := NewScreen(out, rows, cols)
-	sc.Enter()
 
+	// Signals are handled before the screen is claimed and until after it is
+	// handed back, so no keystroke or signal is lost between those points.
 	sigc := make(chan os.Signal, 1)
 	signal.Notify(sigc, syscall.SIGINT, syscall.SIGTERM)
+	sc.Enter()
 	cancel := make(chan struct{})
 	quit := make(chan struct{})
 	done := make(chan struct{})
@@ -41,7 +43,6 @@ func confirmChoice(out *os.File, c *colors, title string, lines []string, button
 	choice := askModalCancel(sc, c, title, lines, buttons, cancel)
 	close(quit)
 	<-done
-	signal.Stop(sigc)
 	for {
 		select {
 		case <-sigc:
@@ -50,6 +51,7 @@ func confirmChoice(out *os.File, c *colors, title string, lines []string, button
 			}
 		default:
 			sc.Leave()
+			signal.Stop(sigc)
 			return choice
 		}
 	}
