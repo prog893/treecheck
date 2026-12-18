@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,15 @@ import (
 // fakeResults builds a Display already in its results state, which is what the
 // post-run view renders from now that the live view and the results view share
 // one frame.
+func TestAssessSanitizesErrorText(t *testing.T) {
+	f := Failure{Outcome: OutcomeIOError, Err: errors.New("bad\033[2Jname")}
+	for _, line := range assess(f, forensics{fileOK: true, fileMode: 0o644}) {
+		if strings.ContainsRune(line, '\033') {
+			t.Errorf("assessment carries a control byte: %q", line)
+		}
+	}
+}
+
 func TestGatherUsesCheckedPath(t *testing.T) {
 	real := filepath.Join(t.TempDir(), "f.bin")
 	if err := os.WriteFile(real, []byte("one"), 0o644); err != nil {

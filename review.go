@@ -121,7 +121,7 @@ func assess(f Failure, fo forensics) []string {
 		}
 	case OutcomeIOError:
 		if fo.fileErr != nil {
-			return []string{"the file could not be examined: " + fo.fileErr.Error()}
+			return []string{"the file could not be examined: " + displayPath(fo.fileErr.Error())}
 		}
 		if !fo.fileOK {
 			return []string{"the file is gone"}
@@ -134,7 +134,7 @@ func assess(f Failure, fo forensics) []string {
 		}
 		if f.Err != nil {
 			return []string{
-				"the read failed: " + f.Err.Error(),
+				"the read failed: " + displayPath(f.Err.Error()),
 				"readable by permission but not in fact readable: suspect the device",
 			}
 		}

@@ -63,6 +63,33 @@ func TestNestedRootsAreFoldedWithAWarning(t *testing.T) {
 	}
 }
 
+func TestCreateRefusesSidecarSymlink(t *testing.T) {
+	base := t.TempDir()
+	f := filepath.Join(base, "f.bin")
+	if err := os.WriteFile(f, []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.WriteFile(outside, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, f+hashExt); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	r := runCLI(t, "-c", "-f", "-j", "1", base)
+	if r.code != 1 {
+		t.Fatalf("exit = %d, want 1\n%s\n%s", r.code, r.stdout, r.stderr)
+	}
+	body, err := os.ReadFile(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "keep" {
+		t.Errorf("sidecar write followed the link: %q", body)
+	}
+}
+
 func TestTargetAndAliasDoNotCreateTwoJobs(t *testing.T) {
 	base := t.TempDir()
 	target := filepath.Join(base, "target")

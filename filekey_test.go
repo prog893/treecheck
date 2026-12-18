@@ -16,7 +16,8 @@ func TestSidecarKeysKeepHardLinksDistinct(t *testing.T) {
 	if err := os.Link(first, second); err != nil {
 		t.Skipf("hard links unavailable: %v", err)
 	}
-	if sidecarNameKey(filepath.Base(first)) == sidecarNameKey(filepath.Base(second)) {
+	if sidecarNameKey(filepath.Dir(first), filepath.Base(first)) ==
+		sidecarNameKey(filepath.Dir(second), filepath.Base(second)) {
 		t.Error("two hard-linked names share one sidecar key")
 	}
 	a, err := os.Stat(filepath.Dir(first))

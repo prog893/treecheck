@@ -293,6 +293,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 	var roots []rootSpec
 	var rootNames []string
 	var walkRes []walkResult
+	var planned []rootSpec
 	walkFailed := false
 	for {
 		roots = resolveRoots(o.dirs)
@@ -302,6 +303,28 @@ func run(argv []string, stdout, stderr *os.File) int {
 				return 1
 			}
 		}
+		// A retry is authorized against the operands as they stood when the
+		// prompt was shown. If any of them changed while the prompt was open,
+		// the authorization no longer applies to the new directories.
+		if planned != nil {
+			prev := make(map[string]rootSpec, len(planned))
+			for _, r := range planned {
+				prev[r.given] = r
+			}
+			if len(prev) != len(roots) {
+				fail("root set changed while Retry was pending")
+				return 1
+			}
+			for _, r := range roots {
+				p, ok := prev[r.given]
+				if !ok || p.resolved != r.resolved || p.info == nil || r.info == nil ||
+					!os.SameFile(p.info, r.info) {
+					fail("%s changed while Retry was pending", displayPath(r.given))
+					return 1
+				}
+			}
+		}
+		planned = roots
 		var nested []rootSpec
 		roots, nested = foldRoots(roots, o.exclude, o.maxDepth, o.noDefaultExcludes)
 		if len(nested) > 0 {
@@ -329,6 +352,15 @@ func run(argv []string, stdout, stderr *os.File) int {
 				for _, l := range lines {
 					fmt.Fprintf(stderr, "WARNING: %s\n", l)
 				}
+			}
+		}
+		// A folded child is never walked on its own. Confirm it still exists
+		// with the identity the fold was approved against.
+		for _, d := range nested {
+			fi, err := os.Stat(d.resolved)
+			if err != nil || d.info == nil || !os.SameFile(fi, d.info) {
+				fail("nested root %s changed before the walk", displayPath(d.given))
+				return 1
 			}
 		}
 		rootNames = make([]string, len(roots))
@@ -408,7 +440,8 @@ func run(argv []string, stdout, stderr *os.File) int {
 			}
 			key := path
 			if di, err := os.Stat(filepath.Dir(path)); err == nil {
-				key = fileKey(di) + ":" + sidecarNameKey(filepath.Base(path))
+				dir := filepath.Dir(path)
+				key = fileKey(di) + ":" + sidecarNameKey(dir, filepath.Base(path))
 			}
 			if seenFiles[key] {
 				continue

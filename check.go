@@ -233,6 +233,18 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 		v.Err = err
 		return v
 	}
+	// A sidecar destination that is a link would write through it to a file
+	// outside the scanned tree. Refuse it rather than following the link.
+	if fi, err := os.Lstat(sidecar); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		v.Token, v.Outcome = TokenIOError, OutcomeIOError
+		v.Detail = []string{"sidecar destination is a symbolic link"}
+		return v
+	} else if err != nil && !os.IsNotExist(err) {
+		v.Token, v.Outcome = TokenIOError, OutcomeIOError
+		v.Detail = []string{"sidecar destination could not be examined"}
+		v.Err = err
+		return v
+	}
 	if err := os.WriteFile(sidecar, []byte(current+"\n"), 0o644); err != nil {
 		v.Token, v.Outcome = TokenIOError, OutcomeIOError
 		v.Detail = []string{"sidecar could not be written"}

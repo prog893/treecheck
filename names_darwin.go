@@ -2,13 +2,51 @@
 
 package main
 
-import "strings"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode"
+)
 
 // sameName compares directory entry names the way the default volume does.
-// A conservative match keeps a root that could have been folded rather than
-// losing coverage of files under a differently cased spelling.
 func sameName(a, b string) bool { return strings.EqualFold(a, b) }
 
-// sidecarNameKey is the case-folded file name used to identify a sidecar
-// destination within one directory. Two hard links keep different keys.
-func sidecarNameKey(name string) string { return strings.ToLower(name) }
+// sidecarNameKey keeps distinct names distinct on a case-sensitive volume and
+// folds them on one that cannot hold both spellings.
+func sidecarNameKey(dir, name string) string {
+	if caseInsensitiveDir(dir) {
+		return strings.ToLower(name)
+	}
+	return name
+}
+
+func caseInsensitiveDir(dir string) bool {
+	base := []rune(filepath.Base(dir))
+	flipped := false
+	for i, r := range base {
+		switch {
+		case unicode.IsLower(r):
+			base[i] = unicode.ToUpper(r)
+			flipped = true
+		case unicode.IsUpper(r):
+			base[i] = unicode.ToLower(r)
+			flipped = true
+		}
+		if flipped {
+			break
+		}
+	}
+	if !flipped {
+		return false
+	}
+	a, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(filepath.Join(filepath.Dir(dir), string(base)))
+	if err != nil {
+		return false
+	}
+	return os.SameFile(a, b)
+}
