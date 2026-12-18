@@ -63,6 +63,40 @@ func TestNestedRootsAreFoldedWithAWarning(t *testing.T) {
 	}
 }
 
+func TestCreateDoesNotOverwriteSidecarHardLink(t *testing.T) {
+	base := t.TempDir()
+	f := filepath.Join(base, "f.bin")
+	if err := os.WriteFile(f, []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.WriteFile(outside, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(outside, f+hashExt); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+
+	r := runCLI(t, "-c", "-f", "-j", "1", base)
+	if r.code != 0 {
+		t.Fatalf("exit = %d, want 0\n%s\n%s", r.code, r.stdout, r.stderr)
+	}
+	body, err := os.ReadFile(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "old" {
+		t.Errorf("write followed the hard link: %q", body)
+	}
+	written, err := os.ReadFile(f + hashExt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(written) != sha256Hex("one")+"\n" {
+		t.Errorf("sidecar = %q", written)
+	}
+}
+
 func TestCreateRefusesSidecarSymlink(t *testing.T) {
 	base := t.TempDir()
 	f := filepath.Join(base, "f.bin")

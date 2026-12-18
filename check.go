@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -60,6 +61,30 @@ func readSidecar(p string) (string, error) {
 		return "", errSidecarTooBig
 	}
 	return strings.TrimSpace(string(b)), nil
+}
+
+// writeSidecar replaces the destination atomically. Writing through the
+// existing name would truncate an inode that may have other links, including
+// one outside the scanned tree.
+func writeSidecar(path, body string) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".treecheck-sidecar-")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err := f.WriteString(body); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Chmod(0o644); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // progressFn is called with bytes hashed so far for the file in flight, which
@@ -245,7 +270,7 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 		v.Err = err
 		return v
 	}
-	if err := os.WriteFile(sidecar, []byte(current+"\n"), 0o644); err != nil {
+	if err := writeSidecar(sidecar, current+"\n"); err != nil {
 		v.Token, v.Outcome = TokenIOError, OutcomeIOError
 		v.Detail = []string{"sidecar could not be written"}
 		v.Err = err
