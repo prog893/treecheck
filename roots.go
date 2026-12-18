@@ -64,7 +64,7 @@ func resolveRoots(given []string) []rootSpec {
 		resolved = filepath.Clean(resolved)
 		fi, serr := os.Stat(resolved)
 		if serr != nil || !fi.IsDir() || !os.SameFile(li, fi) {
-			spec := rootSpec{given: g, clean: clean, resolved: resolved, walk: clean}
+			spec := rootSpec{given: g, clean: clean, resolved: resolved, walk: resolved}
 			spec.err = serr
 			if serr == nil {
 				spec.err = os.ErrInvalid
@@ -86,7 +86,7 @@ func resolveRoots(given []string) []rootSpec {
 			continue
 		}
 		out = append(out, rootSpec{
-			given: g, clean: clean, resolved: resolved, walk: clean, info: fi,
+			given: g, clean: clean, resolved: resolved, walk: resolved, info: fi,
 		})
 	}
 	return out

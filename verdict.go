@@ -71,7 +71,7 @@ func (v Verdict) Render(c *colors) []string {
 		tok = padRight(v.Token, verdictWidth)
 	}
 	lines := []string{tok + " " + displayPath(v.Path)}
-	if v.CheckPath != "" && v.CheckPath != v.Path {
+	if v.CheckPath != "" && !samePath(v.CheckPath, v.Path) {
 		lines = append(lines, padRight("", verdictWidth)+" checked: "+displayPath(v.CheckPath))
 	}
 	for _, d := range v.Detail {

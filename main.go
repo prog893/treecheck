@@ -458,9 +458,6 @@ func run(argv []string, stdout, stderr *os.File) int {
 				path = f.Path
 			}
 			key := path
-			if di, err := os.Stat(filepath.Dir(path)); err == nil {
-				key = fileKey(di) + ":" + filepath.Base(path)
-			}
 			if seenFiles[key] {
 				continue
 			}
@@ -468,11 +465,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 			w.Files = append(w.Files, f)
 		}
 		for _, p := range wr.Sidecars {
-			key := p
-			if di, err := os.Stat(filepath.Dir(p)); err == nil {
-				key = fileKey(di) + ":" + filepath.Base(p)
-			}
-			seenSidecars[key] = true
+			seenSidecars[p] = true
 		}
 	}
 	w.Total = len(w.Files) + len(seenSidecars)

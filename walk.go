@@ -103,7 +103,9 @@ func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, 
 				if excl[name] || (maxDepth > 0 && depth+1 >= maxDepth) {
 					continue
 				}
-				child, err := openNoFollow(p)
+				// Open through the validated parent handle so a replacement
+				// at the pathname cannot swap the subtree after the check.
+				child, err := openChild(dir, name, p)
 				if err != nil {
 					note(err)
 					continue

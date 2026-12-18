@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -28,6 +29,24 @@ func displayPath(p string) string {
 		}
 	}
 	return b.String()
+}
+
+// samePath reports whether two spellings name the same file. Paths that differ
+// only by symlinked ancestors are equivalent and must not produce a second
+// "checked" line in the verdict stream.
+func samePath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ra, err := filepath.EvalSymlinks(a)
+	if err != nil {
+		return false
+	}
+	rb, err := filepath.EvalSymlinks(b)
+	if err != nil {
+		return false
+	}
+	return filepath.Clean(ra) == filepath.Clean(rb)
 }
 
 // humanBytes renders a byte count to one decimal place in binary units. The

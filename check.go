@@ -46,22 +46,20 @@ func isSHA256(s string) bool {
 const maxSidecarBytes = 4096
 
 func readSidecar(p string) (string, error) {
-	// Stat follows a stable link to a digest, which read-only verification
-	// has always supported, while still refusing FIFOs that could block.
-	fi, err := os.Stat(p)
-	if err != nil {
-		return "", err
-	}
-	// A sidecar that is not a regular file can block a read indefinitely.
-	// Bounding the byte count does not bound the wait.
-	if !fi.Mode().IsRegular() {
-		return "", errSidecarNotRegular
-	}
-	f, err := os.Open(p)
+	// The opened handle is the subject of the type check: a path checked
+	// before opening could be replaced by a FIFO that blocks the read.
+	f, err := openSidecarForRead(p)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", errSidecarNotRegular
+	}
 	// One byte past the limit, so an oversized file is detected rather than
 	// silently truncated into something that might parse.
 	b, err := io.ReadAll(io.LimitReader(f, maxSidecarBytes+1))
