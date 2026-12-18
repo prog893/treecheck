@@ -387,7 +387,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 			go func(i int) {
 				defer walkWG.Done()
 				walkRes[i] = walkTree(roots[i].given, roots[i].walk,
-					o.maxDepth, o.exclude, o.noDefaultExcludes, hashExt)
+					roots[i].info, o.maxDepth, o.exclude, o.noDefaultExcludes, hashExt)
 			}(i)
 		}
 		walkWG.Wait()
@@ -449,8 +449,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 			}
 			key := path
 			if di, err := os.Stat(filepath.Dir(path)); err == nil {
-				dir := filepath.Dir(path)
-				key = fileKey(di) + ":" + sidecarNameKey(dir, filepath.Base(path))
+				key = fileKey(di) + ":" + filepath.Base(path)
 			}
 			if seenFiles[key] {
 				continue

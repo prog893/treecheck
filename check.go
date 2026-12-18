@@ -14,8 +14,9 @@ import (
 const hashExt = ".sha256"
 
 var (
-	errInterrupted   = errors.New("interrupted")
-	errSidecarTooBig = errors.New("sidecar is larger than a digest could be")
+	errInterrupted       = errors.New("interrupted")
+	errSidecarTooBig     = errors.New("sidecar is larger than a digest could be")
+	errSidecarNotRegular = errors.New("sidecar is not a regular file")
 )
 
 // isSHA256 decides whether a sidecar holds a digest.
@@ -52,7 +53,7 @@ func readSidecar(p string) (string, error) {
 	// A sidecar that is not a regular file can block a read indefinitely.
 	// Bounding the byte count does not bound the wait.
 	if !fi.Mode().IsRegular() {
-		return "", errSidecarTooBig
+		return "", errSidecarNotRegular
 	}
 	f, err := os.Open(p)
 	if err != nil {
@@ -222,6 +223,11 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 			v.Token, v.Outcome = TokenMissing, OutcomeMissing
 			v.Detail = []string{"sidecar does not hold a SHA-256 digest"}
 			return v
+		} else if errors.Is(err, errSidecarNotRegular) {
+			v.Token, v.Outcome = TokenIOError, OutcomeIOError
+			v.Detail = []string{"sidecar is not a regular file"}
+			v.Err = err
+			return v
 		} else if !os.IsNotExist(err) {
 			v.Token, v.Outcome = TokenIOError, OutcomeIOError
 			v.Detail = []string{"sidecar could not be read"}
@@ -245,9 +251,9 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 	// A sidecar destination that is a link would write through it to a file
 	// outside the scanned tree. Refuse it rather than following the link.
 	if fi, err := os.Lstat(sidecar); err == nil {
-		if fi.Mode()&os.ModeSymlink != 0 || hardLinked(fi) {
+		if !fi.Mode().IsRegular() || hardLinked(fi) {
 			v.Token, v.Outcome = TokenIOError, OutcomeIOError
-			v.Detail = []string{"sidecar destination is linked elsewhere"}
+			v.Detail = []string{"sidecar destination is not a private regular file"}
 			return v
 		}
 	} else if err != nil && !os.IsNotExist(err) {
@@ -256,7 +262,15 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 		v.Err = err
 		return v
 	}
-	if err := os.WriteFile(sidecar, []byte(current+"\n"), 0o644); err != nil {
+	sf, err := openSidecarForWrite(sidecar)
+	if err == nil {
+		_, err = sf.WriteString(current + "\n")
+		cerr := sf.Close()
+		if err == nil {
+			err = cerr
+		}
+	}
+	if err != nil {
 		v.Token, v.Outcome = TokenIOError, OutcomeIOError
 		v.Detail = []string{"sidecar could not be written"}
 		v.Err = err

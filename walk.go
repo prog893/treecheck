@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -47,7 +48,7 @@ type walkResult struct {
 // are unreadable, which turns an ordinary scan into a reported walk failure.
 // The root itself is never pruned, however it is named, so `treecheck ~/.config`
 // still walks.
-func walkTree(displayRoot, walkRoot string, maxDepth int, exclude []string, noDefaultExcludes bool, hashExt string) walkResult {
+func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, exclude []string, noDefaultExcludes bool, hashExt string) walkResult {
 	var res walkResult
 	rootClean := filepath.Clean(walkRoot)
 	displayClean := filepath.Clean(displayRoot)
@@ -77,6 +78,17 @@ func walkTree(displayRoot, walkRoot string, maxDepth int, exclude []string, noDe
 			return nil
 		}
 		if p == rootClean {
+			// The plan was approved against a particular directory instance.
+			// Refuse a successor replaced at the same pathname.
+			if rootInfo != nil {
+				fi, serr := os.Stat(rootClean)
+				if serr != nil || !os.SameFile(rootInfo, fi) {
+					if firstErr == nil {
+						firstErr = fmt.Errorf("root changed: %s", rootClean)
+					}
+					return fs.SkipAll
+				}
+			}
 			return nil
 		}
 		name := d.Name()
