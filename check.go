@@ -311,9 +311,20 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 				v.Err = err
 				return v
 			}
-			// A sidecar that appeared during hashing is not ours to replace,
-			// even when its contents are unusable.
-			if !hadSidecar && (err == nil || errors.Is(err, errSidecarTooBig)) {
+			// A sidecar whose contents are now present but unusable is not
+			// ours to replace, even if it was empty at the first read.
+			if err == nil && body != "" {
+				v.Token, v.Outcome = TokenMissing, OutcomeMissing
+				v.Detail = []string{"sidecar does not hold a SHA-256 digest"}
+				return v
+			}
+			if errors.Is(err, errSidecarTooBig) {
+				v.Token, v.Outcome = TokenMissing, OutcomeMissing
+				v.Detail = []string{"sidecar does not hold a SHA-256 digest"}
+				return v
+			}
+			// A sidecar that appeared during hashing is not ours to replace.
+			if !hadSidecar && err == nil {
 				v.Token, v.Outcome = TokenMissing, OutcomeMissing
 				v.Detail = []string{"sidecar does not hold a SHA-256 digest"}
 				return v
