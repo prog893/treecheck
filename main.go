@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -286,46 +287,100 @@ func run(argv []string, stdout, stderr *os.File) int {
 		scope = fmt.Sprintf("Depth: %d", o.maxDepth)
 	}
 
-	// Every root is resolved before anything is walked. Canonical paths are
-	// used for matching only; verdict lines keep the arguments as given.
-	roots := resolveRoots(o.dirs)
-	for _, r := range roots {
-		if r.err != nil {
-			fail("could not resolve %s: %v", displayPath(r.given), r.err)
-			return 1
-		}
-	}
-	roots, nested := foldRoots(roots, o.exclude, o.maxDepth, o.noDefaultExcludes)
-	if len(nested) > 0 {
-		lines := make([]string, 0, len(nested)*2)
-		for _, d := range nested {
-			keeper := ""
-			for _, k := range roots {
-				if rootContains(k.resolved, d.resolved) {
-					keeper = k.given
-					break
-				}
-			}
-			lines = append(lines, "keep   "+displayPath(keeper), "drop   "+displayPath(d.given))
-		}
-		if fullScreen {
-			choice := confirmChoice(stdout, c, "nested roots", lines,
-				[]string{"OK", "Cancel"})
-			if choice != 0 {
-				if choice == choiceInterrupted {
-					return 130
-				}
+	// Planning and walking form one loop. A retry replans from the command
+	// line so it cannot inherit a fold or a directory identity decided before
+	// a walk failed.
+	var roots []rootSpec
+	var rootNames []string
+	var walkRes []walkResult
+	walkFailed := false
+	for {
+		roots = resolveRoots(o.dirs)
+		for _, r := range roots {
+			if r.err != nil {
+				fail("could not resolve %s: %v", displayPath(r.given), r.err)
 				return 1
 			}
-		} else {
-			for _, l := range lines {
-				fmt.Fprintf(stderr, "WARNING: %s\n", l)
+		}
+		var nested []rootSpec
+		roots, nested = foldRoots(roots, o.exclude, o.maxDepth, o.noDefaultExcludes)
+		if len(nested) > 0 {
+			lines := make([]string, 0, len(nested)*2)
+			for _, d := range nested {
+				keeper := ""
+				for _, k := range roots {
+					if rootContains(k.resolved, d.resolved) {
+						keeper = k.given
+						break
+					}
+				}
+				lines = append(lines, "keep   "+displayPath(keeper), "drop   "+displayPath(d.given))
+			}
+			if fullScreen {
+				choice := confirmChoice(stdout, c, "nested roots", lines,
+					[]string{"OK", "Cancel"})
+				if choice != 0 {
+					if choice == choiceInterrupted {
+						return 130
+					}
+					return 1
+				}
+			} else {
+				for _, l := range lines {
+					fmt.Fprintf(stderr, "WARNING: %s\n", l)
+				}
 			}
 		}
-	}
-	rootNames := make([]string, len(roots))
-	for i, r := range roots {
-		rootNames[i] = r.given
+		rootNames = make([]string, len(roots))
+		for i, r := range roots {
+			rootNames[i] = r.given
+		}
+
+		// Roots are isolated, so they are walked in parallel. The merge is
+		// sorted globally before indices are assigned, or the reorder buffer
+		// and the byte-order contract would no longer agree.
+		walkRes = make([]walkResult, len(roots))
+		var walkWG sync.WaitGroup
+		for i := range roots {
+			walkWG.Add(1)
+			go func(i int) {
+				defer walkWG.Done()
+				walkRes[i] = walkTree(roots[i].given, roots[i].walk,
+					o.maxDepth, o.exclude, o.noDefaultExcludes, hashExt)
+			}(i)
+		}
+		walkWG.Wait()
+
+		failed := -1
+		for i := range walkRes {
+			if walkRes[i].Err != nil {
+				failed = i
+				break
+			}
+		}
+		if failed < 0 {
+			break
+		}
+		if !fullScreen {
+			for i := range roots {
+				if walkRes[i].Err != nil {
+					fail("could not walk %s: %v",
+						displayPath(roots[i].given), walkRes[i].Err)
+				}
+			}
+			walkFailed = true
+			break
+		}
+		msg := fmt.Sprintf("%s could not be read: %v",
+			roots[failed].given, walkRes[failed].Err)
+		choice := confirmChoice(stdout, c, "walk failed",
+			[]string{displayPath(msg)}, []string{"Retry", "Exit"})
+		if choice != 0 {
+			if choice == choiceInterrupted {
+				return 130
+			}
+			return 1
+		}
 	}
 
 	if len(rootNames) == 1 {
@@ -341,62 +396,6 @@ func run(argv []string, stdout, stderr *os.File) int {
 	}
 	out("\n")
 
-	// Roots are isolated, so they are walked in parallel. The merge is sorted
-	// globally before indices are assigned, or the reorder buffer and the
-	// byte-order contract would no longer agree.
-	walkRes := make([]walkResult, len(roots))
-	var walkWG sync.WaitGroup
-	for i := range roots {
-		walkWG.Add(1)
-		go func(i int) {
-			defer walkWG.Done()
-			walkRes[i] = walkTree(roots[i].given, roots[i].walk,
-				o.maxDepth, o.exclude, o.noDefaultExcludes, hashExt)
-		}(i)
-	}
-	walkWG.Wait()
-
-	walkFailed := false
-	for i, r := range roots {
-		for walkRes[i].Err != nil {
-			if fullScreen {
-				msg := fmt.Sprintf("%s could not be read: %v", r.given, walkRes[i].Err)
-				lines := []string{displayPath(msg)}
-				choice := confirmChoice(stdout, c, "walk failed", lines,
-					[]string{"Retry", "Exit"})
-				if choice < 0 {
-					if choice == choiceInterrupted {
-						return 130
-					}
-					return 1
-				}
-				// A named root may be a link. Re-resolve before retrying,
-				// but never swap in a different target: roots folded against
-				// the old target would silently lose coverage.
-				fresh := resolveRoots([]string{r.given})
-				if len(fresh) != 1 || fresh[0].err != nil {
-					fail("could not resolve %s for retry", displayPath(r.given))
-					return 1
-				}
-				if fresh[0].resolved != r.resolved ||
-					fresh[0].info == nil || r.info == nil ||
-					!os.SameFile(fresh[0].info, r.info) {
-					fail("%s now names a different directory; rerun with the current roots",
-						displayPath(r.given))
-					return 1
-				}
-				walkRes[i] = walkTree(r.given, roots[i].walk, o.maxDepth, o.exclude,
-					o.noDefaultExcludes, hashExt)
-				continue
-			}
-			// A failed traversal is never reported as an empty directory:
-			// the run examined an unknown subset and cannot speak for the rest.
-			fail("could not walk %s: %v", displayPath(r.given), walkRes[i].Err)
-			walkFailed = true
-			break
-		}
-	}
-
 	var w walkResult
 	seenFiles := make(map[string]bool)
 	for _, wr := range walkRes {
@@ -408,8 +407,8 @@ func run(argv []string, stdout, stderr *os.File) int {
 				path = f.Path
 			}
 			key := path
-			if fi, err := os.Stat(path); err == nil {
-				key = fileKey(fi)
+			if di, err := os.Stat(filepath.Dir(path)); err == nil {
+				key = fileKey(di) + ":" + sidecarNameKey(filepath.Base(path))
 			}
 			if seenFiles[key] {
 				continue
