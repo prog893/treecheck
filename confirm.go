@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -15,7 +16,7 @@ const choiceInterrupted = -2
 // reach it on a terminal, so a missing screen means there is nothing to ask.
 // A signal during the prompt cancels it and restores the terminal before the
 // caller decides what status to return.
-func confirmChoice(out *os.File, c *colors, title string, lines []string, buttons []string) int {
+func confirmChoice(out *os.File, c *colors, title string, lines []string, buttons []string, interrupted *atomic.Bool) int {
 	rows, cols := terminalSize(out)
 	sc := NewScreen(out, rows, cols)
 	sc.Enter()
@@ -29,6 +30,9 @@ func confirmChoice(out *os.File, c *colors, title string, lines []string, button
 		defer close(done)
 		select {
 		case <-sigc:
+			if interrupted != nil {
+				interrupted.Store(true)
+			}
 			close(cancel)
 		case <-quit:
 		}

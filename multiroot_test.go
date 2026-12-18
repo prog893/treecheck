@@ -41,11 +41,22 @@ func TestMultipleRootsInOneRun(t *testing.T) {
 }
 
 func TestCaseVariantRootsDoNotDuplicateJobs(t *testing.T) {
-	root := tree{
-		files: map[string]string{"f1.bin": "one"},
-		seed:  []string{"f1.bin"},
-	}.build(t)
-	upper := filepath.Join(filepath.Dir(root), strings.ToUpper(filepath.Base(root)))
+	base := t.TempDir()
+	root := filepath.Join(base, "alpha")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "f1.bin"), []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "f1.bin"+hashExt),
+		[]byte(sha256Hex("one")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	upper := filepath.Join(base, strings.ToUpper(filepath.Base(root)))
+	if upper == root {
+		t.Fatal("fixture did not produce distinct case spellings")
+	}
 	if _, err := os.Stat(upper); err != nil {
 		t.Skip("volume is case sensitive")
 	}

@@ -86,10 +86,11 @@ func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, 
 	var visit func(string, *os.File, int)
 	visit = func(dirPath string, dir *os.File, depth int) {
 		dfi, serr := dir.Stat()
-		dirKey := ""
-		if serr == nil {
-			dirKey = fileKey(dfi)
+		if serr != nil {
+			note(serr)
+			return
 		}
+		dirKey := fileKey(dfi)
 		entries, err := dir.ReadDir(-1)
 		if err != nil {
 			note(err)

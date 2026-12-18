@@ -287,6 +287,10 @@ func run(argv []string, stdout, stderr *os.File) int {
 		scope = fmt.Sprintf("Depth: %d", o.maxDepth)
 	}
 
+	// Set by a signal at any point, including while a prompt owns the
+	// terminal. An interrupt takes precedence over an affirmative answer.
+	var interrupted atomic.Bool
+
 	// Planning and walking form one loop. A retry replans from the command
 	// line so it cannot inherit a fold or a directory identity decided before
 	// a walk failed.
@@ -344,7 +348,10 @@ func run(argv []string, stdout, stderr *os.File) int {
 			}
 			if fullScreen {
 				choice := confirmChoice(stdout, c, "nested roots", lines,
-					[]string{"OK", "Cancel"})
+					[]string{"OK", "Cancel"}, &interrupted)
+				if interrupted.Load() {
+					return 130
+				}
 				if choice != 0 {
 					if choice == choiceInterrupted {
 						return 130
@@ -424,7 +431,10 @@ func run(argv []string, stdout, stderr *os.File) int {
 		msg := fmt.Sprintf("%s could not be read: %v",
 			roots[failed].given, walkRes[failed].Err)
 		choice := confirmChoice(stdout, c, "walk failed",
-			[]string{displayPath(msg)}, []string{"Retry", "Exit"})
+			[]string{displayPath(msg)}, []string{"Retry", "Exit"}, &interrupted)
+		if interrupted.Load() {
+			return 130
+		}
 		if choice != 0 {
 			if choice == choiceInterrupted {
 				return 130
@@ -504,7 +514,6 @@ func run(argv []string, stdout, stderr *os.File) int {
 	// divert into the results view. Ctrl-C means stop, and a q labelled quit
 	// that instead moves to another screen is not one. Both also leave the
 	// results partial, which is not a list worth holding a terminal open on.
-	var interrupted atomic.Bool
 	stop := func() {
 		// A paused run must still stop: release the gate before cancelling so
 		// nothing is left blocked on it while the rest waits for the workers.
@@ -668,6 +677,7 @@ func runWorkers(ctx context.Context, files []File, o *options, disp *Display, ga
 		f   File
 	}
 	jobs := make(chan job, o.jobs*2)
+	publishMu := &sync.Mutex{}
 
 	var wg sync.WaitGroup
 	for wi := 0; wi < o.jobs; wi++ {
@@ -675,7 +685,8 @@ func runWorkers(ctx context.Context, files []File, o *options, disp *Display, ga
 		go func(worker int) {
 			defer wg.Done()
 			buf := make([]byte, 1<<20)
-			opts := checkOpts{create: o.create, force: o.force, noVerify: o.noVerify}
+			opts := checkOpts{create: o.create, force: o.force,
+				noVerify: o.noVerify, publishMu: publishMu}
 			for j := range jobs {
 				select {
 				case <-ctx.Done():

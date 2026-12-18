@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 )
 
 const hashExt = ".sha256"
@@ -122,9 +123,10 @@ func hashFile(ctx context.Context, path string, buf []byte, prog progressFn, gat
 }
 
 type checkOpts struct {
-	create   bool
-	force    bool
-	noVerify bool
+	create    bool
+	force     bool
+	noVerify  bool
+	publishMu *sync.Mutex
 }
 
 // checkFile is the whole per-file decision, returning the verdict to print and
@@ -247,6 +249,12 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 		v.Detail = []string{"file could not be read"}
 		v.Err = err
 		return v
+	}
+	// One publisher at a time for sidecar destinations. Two overlapping roots
+	// can otherwise observe a missing sidecar and both write it.
+	if opts.publishMu != nil {
+		opts.publishMu.Lock()
+		defer opts.publishMu.Unlock()
 	}
 	// A sidecar destination that is a link would write through it to a file
 	// outside the scanned tree. Refuse it rather than following the link.
