@@ -326,6 +326,35 @@ func (d *Display) RelPath(path string) string {
 	return path
 }
 
+// attentionPath keeps problem rows distinct when multiple roots contain the
+// same relative path. Root basenames are enough unless two roots share one.
+func (d *Display) attentionPath(path string) string {
+	rel := d.RelPath(path)
+	if len(d.roots) < 2 {
+		return rel
+	}
+	root := ""
+	for _, candidate := range d.roots {
+		r, err := filepath.Rel(candidate, path)
+		if err == nil && !strings.HasPrefix(r, ".."+string(filepath.Separator)) &&
+			r != ".." && r != "." {
+			root = candidate
+			break
+		}
+	}
+	if root == "" {
+		return path
+	}
+	label := filepath.Base(root)
+	for _, candidate := range d.roots {
+		if candidate != root && sameName(filepath.Base(candidate), label) {
+			label = root
+			break
+		}
+	}
+	return filepath.Join(label, rel)
+}
+
 // HeaderPath is the run's name in the header. Many roots are named by count;
 // one keeps the path as before.
 func (d *Display) HeaderPath() string {
@@ -536,11 +565,15 @@ func (d *Display) ToggleExpanded() {
 	d.repaint()
 }
 
-// ToggleView switches the left pane between the tree and its non-tree view.
-// After a run, the non-tree view is the selected failure's evidence when
-// available, or the verdict log otherwise.
+// ToggleView switches the left pane between the tree and verdict log. When
+// details are open from the problem band, it dismisses them to the prior view.
 func (d *Display) ToggleView() {
 	if !d.dash || d.tree == nil {
+		return
+	}
+	if d.done.Load() && d.focus.Load() == focusBand {
+		d.focus.Store(focusStream)
+		d.repaint()
 		return
 	}
 	d.treeMode.Store(!d.treeMode.Load())
@@ -582,6 +615,9 @@ func (d *Display) MoveTree(n int) {
 
 // ToggleFolder expands or collapses the selected directory.
 func (d *Display) ToggleFolder() {
+	if d.focus.Load() != focusStream || !d.treeMode.Load() {
+		return
+	}
 	rows := d.treeRows()
 	sel := int(d.treeSel.Load())
 	if sel < 0 || sel >= len(rows) || rows[sel].isFile {

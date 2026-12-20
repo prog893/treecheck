@@ -552,16 +552,11 @@ func (d *Display) hintText(done, paused bool, w int) string {
 	}
 	if d.dash && d.tree != nil {
 		view := "[v] tree"
-		if d.treeMode.Load() {
+		switch {
+		case done && d.focus.Load() == focusBand:
+			view = "[v] dismiss"
+		case d.treeMode.Load():
 			view = "[v] log"
-			if done {
-				d.mu.Lock()
-				hasFailures := len(d.visibleFailuresLocked()) > 0
-				d.mu.Unlock()
-				if hasFailures {
-					view = "[v] details"
-				}
-			}
 		}
 		hints = append(hints, hint{view, "[v]"})
 	}
@@ -775,38 +770,37 @@ func (d *Display) bandRows(w int) []string {
 		case OutcomeIOError:
 			tok = d.c.yellow(tok)
 		}
-		rel := d.RelPath(f.Path)
+		rel := d.attentionPath(f.Path)
 		rows = append(rows, rowCursor(d.c, i == sel)+tok+" "+displayPath(rel))
 	}
 	return rows
 }
 
-// leftPane is the verdict stream while scanning, and the selected problem's
-// evidence once finished.
+// leftPane is the tree or verdict stream until the selected failure in the
+// problem band is focused, when it shows that file's evidence.
 func (d *Display) leftPane(h, w int, done bool) []string {
+	if done && d.focus.Load() == focusBand {
+		d.mu.Lock()
+		fs := d.visibleFailuresLocked()
+		sel := d.sel
+		d.mu.Unlock()
+		if len(fs) > 0 {
+			if sel >= len(fs) {
+				sel = len(fs) - 1
+			}
+			if sel < 0 {
+				sel = 0
+			}
+			return d.detailPane(h, w, fs[sel])
+		}
+	}
 	if d.treeMode.Load() && d.tree != nil {
 		return d.treeLines(h, w)
 	}
 	if !done {
 		return d.recentLines(h)
 	}
-	d.mu.Lock()
-	fs := d.visibleFailuresLocked()
-	sel := d.sel
-	d.mu.Unlock()
-	// With nothing to inspect the pane stays the log it was. The verdict is
-	// in the header, not written over the log's first lines. A filter that
-	// matches nothing leaves it the log as well, with the band saying so.
-	if len(fs) == 0 {
-		return d.recentLines(h)
-	}
-	if sel >= len(fs) {
-		sel = len(fs) - 1
-	}
-	if sel < 0 {
-		sel = 0
-	}
-	return d.detailPane(h, w, fs[sel])
+	return d.recentLines(h)
 }
 
 func (d *Display) detailPane(h, w int, f Failure) []string {
@@ -905,19 +899,19 @@ func (d *Display) headerLine(w int) string {
 // paneTitle says what is in the stream pane, which changes with the run's
 // state but is never the name of the run.
 func (d *Display) paneTitle(done bool) string {
+	if done && d.focus.Load() == focusBand {
+		d.mu.Lock()
+		hasFailures := len(d.visibleFailuresLocked()) > 0
+		d.mu.Unlock()
+		if hasFailures {
+			return "detail"
+		}
+	}
 	if d.treeMode.Load() && d.tree != nil {
 		return "tree"
 	}
 	if !done {
 		return "log"
 	}
-	d.mu.Lock()
-	res := d.res
-	d.mu.Unlock()
-	// Titled for what the pane holds: the log, unless there is a file to
-	// inspect, in which case it holds that file's evidence.
-	if res.counts == nil || len(res.counts.Failures) == 0 {
-		return "log"
-	}
-	return "detail"
+	return "log"
 }

@@ -209,6 +209,112 @@ func TestPostRunTreeIsDefaultAndViewToggleWorks(t *testing.T) {
 	}
 }
 
+func TestPostRunViewToggleKeepsTreeAndLogDistinctWithFailures(t *testing.T) {
+	d, files := syntheticTree(t)
+	failure := Failure{
+		Path:     files[0].Path,
+		Token:    TokenMismatch,
+		Outcome:  OutcomeMismatch,
+		Recorded: "synthetic-recorded",
+		Computed: "synthetic-computed",
+	}
+	d.ShowResults(results{
+		counts: &Counters{Scanned: len(files), Mismatch: 1, Failures: []Failure{failure}},
+		roots:  d.roots,
+		status: 1,
+	})
+	if got := d.paneTitle(true); got != "tree" {
+		t.Fatalf("post-run pane = %q, want tree", got)
+	}
+
+	d.ToggleView()
+	if got := d.paneTitle(true); got != "log" {
+		t.Fatalf("v changed pane to %q, want log", got)
+	}
+	if hint := d.hintText(true, false, 100); !strings.Contains(hint, "[v] tree") {
+		t.Errorf("log view hint = %q, want tree toggle", hint)
+	}
+
+	d.CycleFocus()
+	d.CycleFocus()
+	if got := d.paneTitle(true); got != "detail" {
+		t.Fatalf("problem focus pane = %q, want detail", got)
+	}
+	if hint := d.hintText(true, false, 100); !strings.Contains(hint, "[v] dismiss") {
+		t.Errorf("detail view hint = %q, want dismiss", hint)
+	}
+	if rows := d.leftPane(8, 70, true); !contains(rows, "synthetic-recorded") {
+		t.Errorf("detail pane missing selected path:\n%s", strings.Join(rows, "\n"))
+	}
+
+	d.ToggleView()
+	if d.focus.Load() != focusStream || d.paneTitle(true) != "log" {
+		t.Error("v did not dismiss details back to the log")
+	}
+	d.ToggleView()
+	if got := d.paneTitle(true); got != "tree" {
+		t.Errorf("second v changed pane to %q, want tree", got)
+	}
+}
+
+func TestFolderArrowsRequireTreeFocus(t *testing.T) {
+	d, _ := syntheticTree(t)
+	rows := d.treeRows()
+	if len(rows) < 2 || rows[1].name != "setA" || rows[1].expanded {
+		t.Fatalf("fixture setA row = %+v", rows)
+	}
+	d.treeSel.Store(1)
+
+	d.focus.Store(focusStats)
+	d.ToggleFolder()
+	if d.treeRows()[1].expanded {
+		t.Fatal("folder expanded while filter pane had focus")
+	}
+	d.focus.Store(focusStream)
+	d.treeMode.Store(false)
+	d.ToggleFolder()
+	if d.treeRows()[1].expanded {
+		t.Fatal("folder expanded while log view was active")
+	}
+	d.treeMode.Store(true)
+	d.ToggleFolder()
+	if !d.treeRows()[1].expanded {
+		t.Error("folder did not expand while tree pane had focus")
+	}
+}
+
+func TestAttentionBandQualifiesPathsByRoot(t *testing.T) {
+	base := t.TempDir()
+	rootA := filepath.Join(base, "vault-a")
+	rootB := filepath.Join(base, "vault-b")
+	pathA := filepath.Join(rootA, "large", "payload-a.bin")
+	pathB := filepath.Join(rootB, "large", "payload-a.bin")
+	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := NewDisplay(NewRenderer(devnull), newColors(false), 1, 2, 2,
+		[]string{rootA, rootB}, "Verify only", true)
+	d.ShowResults(results{
+		counts: &Counters{
+			Scanned:  2,
+			Mismatch: 2,
+			Failures: []Failure{
+				{Path: pathA, Token: TokenMismatch, Outcome: OutcomeMismatch},
+				{Path: pathB, Token: TokenMismatch, Outcome: OutcomeMismatch},
+			},
+		},
+		roots:  []string{rootA, rootB},
+		status: 1,
+	})
+	rows := strings.Join(d.bandRows(100), "\n")
+	for _, want := range []string{"vault-a/large/payload-a.bin", "vault-b/large/payload-a.bin"} {
+		if !strings.Contains(rows, want) {
+			t.Errorf("attention band missing %q:\n%s", want, rows)
+		}
+	}
+}
+
 func TestViewKeys(t *testing.T) {
 	if decodeByte('v') != keyView || decodeByte('V') != keyView {
 		t.Error("v should toggle the view")
