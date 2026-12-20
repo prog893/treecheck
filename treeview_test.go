@@ -174,6 +174,41 @@ func TestViewToggleKeepsFilter(t *testing.T) {
 	}
 }
 
+func TestPostRunTreeIsDefaultAndViewToggleWorks(t *testing.T) {
+	d, files := syntheticTree(t)
+	d.Commit([]string{"ok synthetic"})
+	d.ShowResults(results{
+		counts: &Counters{Scanned: len(files), OK: len(files)},
+		roots:  d.roots,
+		status: 0,
+	})
+
+	if got := d.paneTitle(true); got != "tree" {
+		t.Fatalf("post-run pane = %q, want tree", got)
+	}
+	if hint := d.hintText(true, false, 100); !strings.Contains(hint, "[v] log") {
+		t.Errorf("tree view hint = %q, want log toggle", hint)
+	}
+	if rows := d.leftPane(8, 70, true); !contains(rows, "setA") {
+		t.Errorf("post-run tree missing folders:\n%s", strings.Join(rows, "\n"))
+	}
+
+	d.ToggleView()
+	if got := d.paneTitle(true); got != "log" {
+		t.Fatalf("toggled post-run pane = %q, want log", got)
+	}
+	if hint := d.hintText(true, false, 100); !strings.Contains(hint, "[v] tree") {
+		t.Errorf("log view hint = %q, want tree toggle", hint)
+	}
+	if rows := d.leftPane(8, 70, true); !contains(rows, "ok synthetic") {
+		t.Errorf("post-run log missing verdict:\n%s", strings.Join(rows, "\n"))
+	}
+	d.ToggleView()
+	if got := d.paneTitle(true); got != "tree" {
+		t.Errorf("second toggle pane = %q, want tree", got)
+	}
+}
+
 func TestViewKeys(t *testing.T) {
 	if decodeByte('v') != keyView || decodeByte('V') != keyView {
 		t.Error("v should toggle the view")

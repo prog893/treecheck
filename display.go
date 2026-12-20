@@ -536,11 +536,11 @@ func (d *Display) ToggleExpanded() {
 	d.repaint()
 }
 
-// ToggleView switches the left pane between the tree and the verdict log.
-// The log views own stdout and have no tree to switch to, and the results
-// view keeps its detail pane, so neither can use this key.
+// ToggleView switches the left pane between the tree and its non-tree view.
+// After a run, the non-tree view is the selected failure's evidence when
+// available, or the verdict log otherwise.
 func (d *Display) ToggleView() {
-	if d.done.Load() || !d.dash || d.tree == nil {
+	if !d.dash || d.tree == nil {
 		return
 	}
 	d.treeMode.Store(!d.treeMode.Load())
@@ -932,7 +932,7 @@ func (d *Display) Scroll(n int) {
 		d.selectBy(n, false)
 		return
 	default:
-		if d.treeMode.Load() && d.tree != nil && !d.done.Load() {
+		if d.treeMode.Load() && d.tree != nil {
 			d.MoveTree(n)
 			return
 		}
@@ -965,7 +965,7 @@ func (d *Display) ScrollHome() {
 		d.selectBy(0, true)
 		return
 	default:
-		if d.treeMode.Load() && d.tree != nil && !d.done.Load() {
+		if d.treeMode.Load() && d.tree != nil {
 			d.MoveTree(-1 << 30)
 			return
 		}
@@ -990,7 +990,7 @@ func (d *Display) ScrollEnd() {
 		d.selectBy(1<<30, true)
 		return
 	default:
-		if d.treeMode.Load() && d.tree != nil && !d.done.Load() {
+		if d.treeMode.Load() && d.tree != nil {
 			d.MoveTree(1 << 30)
 			return
 		}

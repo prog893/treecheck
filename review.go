@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/signal"
 	"syscall"
 	"time"
 )
@@ -199,31 +200,43 @@ func runReviewStandalone(out *os.File, c *colors, jobs int, res results) {
 }
 
 // readKeys owns the terminal for the results view and returns when asked to
-// quit. A blocking read is right here: nothing else is happening, so there is
-// no reason to wake up and redraw a screen that cannot have changed.
+// quit. Timed reads keep key handling responsive while also allowing resize
+// notifications to repaint the otherwise static results screen.
 func readKeys(d *Display) {
-	restore, ok := rawMode(d.r.out)
-	if !ok {
-		return
-	}
-	defer restore()
-
 	tty, err := os.OpenFile("/dev/tty", os.O_RDONLY, 0)
 	if err != nil {
 		return
 	}
 	defer tty.Close()
 
+	restore, ok := rawModeTimed(tty, 1)
+	if !ok {
+		return
+	}
+	defer restore()
+
+	winch := make(chan os.Signal, 1)
+	signal.Notify(winch, syscall.SIGWINCH)
+	defer signal.Stop(winch)
+
 	fd := int(tty.Fd())
 	buf := make([]byte, 64)
 	var pending []byte
 	for {
+		select {
+		case <-winch:
+			d.repaint()
+		default:
+		}
 		n, err := syscall.Read(fd, buf)
 		if err == syscall.EINTR {
 			continue
 		}
-		if err != nil || n <= 0 {
+		if err != nil {
 			return
+		}
+		if n == 0 {
+			continue
 		}
 		var keys []key
 		keys, pending = decodeKeys(append(pending, buf[:n]...))

@@ -528,7 +528,7 @@ func (d *Display) hintText(done, paused bool, w int) string {
 	case focusBand:
 		what = "file"
 	default:
-		if !done && d.treeMode.Load() {
+		if d.treeMode.Load() && d.tree != nil {
 			what = "folder"
 		}
 	}
@@ -547,13 +547,21 @@ func (d *Display) hintText(done, paused bool, w int) string {
 	}
 	hints = append(hints, hint{"[tab] focus", "[tab]"})
 	hints = append(hints, hint{"[↑↓] " + what, "[↑↓]"})
-	if !done && d.treeMode.Load() && d.focus.Load() == focusStream {
+	if d.treeMode.Load() && d.tree != nil && d.focus.Load() == focusStream {
 		hints = append(hints, hint{"[←→] expand", "[←→]"})
 	}
-	if !done && d.dash {
+	if d.dash && d.tree != nil {
 		view := "[v] tree"
 		if d.treeMode.Load() {
 			view = "[v] log"
+			if done {
+				d.mu.Lock()
+				hasFailures := len(d.visibleFailuresLocked()) > 0
+				d.mu.Unlock()
+				if hasFailures {
+					view = "[v] details"
+				}
+			}
 		}
 		hints = append(hints, hint{view, "[v]"})
 	}
@@ -776,10 +784,10 @@ func (d *Display) bandRows(w int) []string {
 // leftPane is the verdict stream while scanning, and the selected problem's
 // evidence once finished.
 func (d *Display) leftPane(h, w int, done bool) []string {
+	if d.treeMode.Load() && d.tree != nil {
+		return d.treeLines(h, w)
+	}
 	if !done {
-		if d.treeMode.Load() && d.tree != nil {
-			return d.treeLines(h, w)
-		}
 		return d.recentLines(h)
 	}
 	d.mu.Lock()
@@ -897,10 +905,10 @@ func (d *Display) headerLine(w int) string {
 // paneTitle says what is in the stream pane, which changes with the run's
 // state but is never the name of the run.
 func (d *Display) paneTitle(done bool) string {
+	if d.treeMode.Load() && d.tree != nil {
+		return "tree"
+	}
 	if !done {
-		if d.treeMode.Load() {
-			return "tree"
-		}
 		return "log"
 	}
 	d.mu.Lock()
