@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -340,7 +341,6 @@ func (d *Display) treeLines(h, w int) []string {
 				arrow = "▾"
 			}
 		}
-		prefix := mark + strings.Repeat("  ", r.depth) + arrow + " "
 		statusMark := d.glyph(r.glyph)
 		if r.plus {
 			statusMark += "+"
@@ -366,11 +366,21 @@ func (d *Display) treeLines(h, w int) []string {
 		if r.glyph == '-' {
 			status = d.c.dim(status)
 		}
-		room := w - visibleLen(prefix) - visibleLen(status) - 2
-		if room < 4 {
-			room = 4
+		// Indentation gives way before the name and the status do. A deep row
+		// that pushed its glyph off the edge hid the failure it was marking.
+		const minName = 4
+		fixed := visibleLen(mark) + visibleLen(arrow) + 1 + visibleLen(status) + 2
+		indent := maxInt(minInt(2*r.depth, w-fixed-minName), 0)
+		prefix := mark + strings.Repeat(" ", indent) + arrow + " "
+		room := maxInt(w-fixed-indent, minName)
+		name := displayPath(r.name)
+		if r.depth == 0 {
+			// Roots that share a base name are listed by path, and paths
+			// differ from the end more often than from the start.
+			name = tailRunes(name, room)
+		} else {
+			name = truncVisible(name, room)
 		}
-		name := truncVisible(displayPath(r.name), room)
 		line := prefix + name + strings.Repeat(" ", room-visibleLen(name)) + "  " + status
 		out[i] = truncVisible(line, w)
 	}
@@ -815,6 +825,8 @@ func (d *Display) leftPane(h, w int, done bool) []string {
 	return d.withMenu(out, h, w)
 }
 
+// withMenu lays an open prompt over the pane's rows. The row the prompt is
+// about stays on screen: a prompt that covers it cannot be checked against it.
 func (d *Display) withMenu(out []string, h, w int) []string {
 	m := d.menuCopy()
 	if !m.open || h <= 0 {
@@ -824,32 +836,32 @@ func (d *Display) withMenu(out []string, h, w int) []string {
 	if max := h - 5; max >= 0 && len(shown) > max {
 		shown = shown[:max]
 	}
-	bw := menuWidth(w, m.title, shown, m.buttons)
-	if bw > w {
-		bw = w
+	box := menuBox(d.c, menuWidth(w, m.title, shown, m.buttons), m.title, shown, m.buttons, m.sel)
+
+	first, last := -1, -1
+	if d.focus.Load() != focusBand {
+		first, last = d.cursorRows(out)
 	}
-	box := menuBox(d.c, bw, m.title, shown, m.buttons, m.sel)
-	start := m.start
-	if d.focus.Load() == focusBand {
-		// The problem band is at the bottom. Put the prompt at the bottom of
-		// the left pane, beside the row that was selected, instead of at the
-		// top where it has no visible relationship to that row.
+	var start int
+	switch {
+	case first < 0:
+		// The selection is in the band below the pane, so the prompt sits at
+		// the bottom, against it.
 		start = h - len(box) - 1
+	case last+2+len(box) <= h:
+		start = last + 2
+	case first-1-len(box) >= 0:
+		start = first - 1 - len(box)
+	default:
+		// No room on either side: bring the selection to the top.
+		out = append(append([]string(nil), out[first:]...), make([]string, first)...)
+		start = minInt(last-first+2, h-len(box))
 	}
-	if start < 1 {
-		start = 1
-	}
-	if start+len(box) > h-1 {
-		start = h - 1 - len(box)
-	}
-	if start < 1 {
-		start = 1
-	}
+	start = maxInt(start, 0)
 	for i, row := range box {
-		if start+i >= h {
-			break
+		if start+i < h {
+			out[start+i] = padVisible(row, w)
 		}
-		out[start+i] = padVisible(row, w)
 	}
 	// A blank row on each side keeps the text of the menu away from the text
 	// it covers. The box and the content must not touch.
@@ -862,30 +874,21 @@ func (d *Display) withMenu(out []string, h, w int) []string {
 	return out
 }
 
-func (d *Display) menuStart() int {
-	if d.focus.Load() == focusStream && d.treeMode.Load() && d.tree != nil {
-		rows := d.treeRows()
-		h := int(d.paneH.Load())
-		if h < 1 {
-			h = 1
+// cursorRows finds the rows of the pane that carry the selection cursor. They
+// are read from the drawn rows, so the prompt cannot disagree with the list
+// about where the selection is. A log verdict can span several.
+func (d *Display) cursorRows(rows []string) (first, last int) {
+	first, last = -1, -1
+	cursor := rowCursor(d.c, true)
+	for i, row := range rows {
+		if strings.HasPrefix(row, cursor) {
+			if first < 0 {
+				first = i
+			}
+			last = i
 		}
-		sel := int(d.treeSel.Load())
-		if sel < 0 {
-			sel = 0
-		}
-		if sel >= len(rows) && len(rows) > 0 {
-			sel = len(rows) - 1
-		}
-		off := sel - h/2
-		if off < 0 {
-			off = 0
-		}
-		if len(rows) > h && off > len(rows)-h {
-			off = len(rows) - h
-		}
-		return sel - off + 1
 	}
-	return 1
+	return first, last
 }
 
 // folderLines is the breakdown shown by the folder actions modal. With no
@@ -899,10 +902,10 @@ func (d *Display) folderLines(path string) []string {
 	}
 	stats, ok := d.tree.stats(path, predicate)
 	if !ok {
-		return []string{menuPath(path)}
+		return []string{d.menuPath(path)}
 	}
 	lines := []string{
-		" " + menuPath(path),
+		" " + d.menuPath(path),
 		"",
 		fmt.Sprintf("%d files in subtree", stats.total),
 		fmt.Sprintf("%d complete, %d in progress", stats.done, stats.inflight),
@@ -930,7 +933,7 @@ func (d *Display) detailPane(h, w int, f Failure) []string {
 	add := func(format string, args ...any) {
 		out = append(out, truncVisible(" "+fmt.Sprintf(format, args...), w))
 	}
-	add("%s", d.c.cyan(menuPath(f.Path)))
+	add("%s", d.c.cyan(d.menuPath(f.Path)))
 	out = append(out, "")
 	if fo.fileOK {
 		add("file      %s", exactBytes(fo.fileSize))
@@ -961,7 +964,10 @@ func (d *Display) detailPane(h, w int, f Failure) []string {
 			}
 		}
 	}
-	if f.CheckedDiffers {
+	// Compared as text, not by resolving links: a link that has moved since
+	// the scan would make two different directories look like one.
+	if abs, err := filepath.Abs(f.Path); f.CheckedDiffers ||
+		(f.CheckPath != "" && (err != nil || abs != filepath.Clean(f.CheckPath))) {
 		out = append(out, "")
 		add("checked   %s", tailRunes(displayPath(f.CheckPath), 68))
 	}

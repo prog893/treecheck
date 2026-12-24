@@ -333,7 +333,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 		var nested []rootSpec
 		roots, nested = foldRoots(roots, o.exclude, o.maxDepth, o.noDefaultExcludes)
 		if len(nested) > 0 {
-			lines := make([]string, 0, len(nested)*2)
+			folds := make([]foldPair, 0, len(nested))
 			for _, d := range nested {
 				keeper := ""
 				for _, k := range roots {
@@ -346,25 +346,11 @@ func run(argv []string, stdout, stderr *os.File) int {
 				if keeper == "" && len(roots) > 0 {
 					keeper = roots[0].given
 				}
-				lines = append(lines, "keep   "+displayPath(keeper), "drop   "+displayPath(d.given))
+				folds = append(folds, foldPair{keep: keeper, drop: d.given})
 			}
 			if fullScreen {
-				// The modal clips lines without telling the operator. Show
-				// the omitted count instead of approving a hidden scope.
-				rows, _ := terminalSize(stdout)
-				roomPairs := (rows - 6) / 2
-				if roomPairs < 0 {
-					roomPairs = 0
-				}
-				if pairs := len(lines) / 2; pairs > roomPairs {
-					omitted := pairs - roomPairs
-					// Keep every pair in the list so a resize can reveal more,
-					// and put the count first so clipping cannot hide it.
-					lines = append([]string{
-						fmt.Sprintf("... and %d more folds", omitted),
-					}, lines...)
-				}
-				choice := confirmChoice(stdout, c, "nested roots", lines,
+				choice := confirmChoice(stdout, c, "nested roots",
+					func(rows int) []string { return foldLines(folds, rows) },
 					[]string{"OK", "Cancel"}, &interrupted)
 				if interrupted.Load() {
 					return 130
@@ -376,7 +362,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 					return 1
 				}
 			} else {
-				for _, l := range lines {
+				for _, l := range foldLines(folds, 2*len(folds)+4) {
 					fmt.Fprintf(stderr, "WARNING: %s\n", l)
 				}
 			}
@@ -448,7 +434,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 		msg := fmt.Sprintf("%s could not be read: %v",
 			roots[failed].given, walkRes[failed].Err)
 		choice := confirmChoice(stdout, c, "walk failed",
-			[]string{displayPath(msg)}, []string{"Retry", "Exit"}, &interrupted)
+			func(int) []string { return []string{displayPath(msg)} }, []string{"Retry", "Exit"}, &interrupted)
 		if interrupted.Load() {
 			return 130
 		}

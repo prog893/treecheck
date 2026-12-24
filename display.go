@@ -985,7 +985,6 @@ type menuState struct {
 	lines   []string
 	buttons []string
 	sel     int
-	start   int
 }
 
 type logGroup struct {

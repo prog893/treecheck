@@ -373,3 +373,35 @@ func TestViewKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestTreeRowsKeepTheGlyphAtAnyDepth(t *testing.T) {
+	d, _ := syntheticTree(t)
+	root := t.TempDir()
+	path := filepath.Join(root, "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "damaged.bin")
+	d.roots = []string{root}
+	d.BuildTree([]File{{Path: path, Size: 1}}, d.roots)
+	d.tree.begin(path)
+	d.tree.finish(Verdict{Path: path, Token: TokenMismatch, Outcome: OutcomeMismatch, Size: 1})
+	for p := filepath.Dir(path); p != root; p = filepath.Dir(p) {
+		d.tree.toggle(p)
+	}
+	for _, w := range []int{28, 34, 60, 120} {
+		lines := d.treeLines(12, w)
+		for i, line := range lines[:10] {
+			if !strings.Contains(line, "!") || visibleLen(line) > w {
+				t.Errorf("width %d row %d lost its status or overflowed: %q", w, i, line)
+			}
+		}
+	}
+}
+
+func TestLongRootsWithOneNameStayDistinct(t *testing.T) {
+	d, _ := syntheticTree(t)
+	prefix := "/synthetic/" + strings.Repeat("shared/", 12)
+	d.roots = []string{prefix + "one/data", prefix + "two/data"}
+	d.BuildTree([]File{{Path: d.roots[0] + "/f.bin", Size: 1}, {Path: d.roots[1] + "/f.bin", Size: 1}}, d.roots)
+	joined := strings.Join(d.treeLines(6, 60), "\n")
+	if !strings.Contains(joined, "one/data") || !strings.Contains(joined, "two/data") {
+		t.Errorf("roots cannot be told apart:\n%s", joined)
+	}
+}

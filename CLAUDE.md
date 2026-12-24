@@ -160,6 +160,9 @@ runs the suite on both ubuntu and macOS, and cross-builds every release target.
   (`filesFor`) feeds the count, the confirmation and the work. Recreating a
   whole folder used to rewrite the sidecars of verified files too, which
   replaces the evidence if one has rotted since the scan.
+- **A prompt leaves the row it is about on screen**, below it, else above it,
+  else with the list scrolled. The position is read from the drawn cursor, not
+  recomputed: a second calculation disagreed with the list and hid the row.
 - **A rescan never inherits `-f`, `-c` or `-n`.** After a `-c -f` run it
   overwrote wrong sidecars with no confirmation.
 - **Enforce a rule once.** `--max-depth` was checked by the directory prune and

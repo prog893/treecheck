@@ -209,3 +209,28 @@ func TestModalRowsClipsAtSmallSizes(t *testing.T) {
 		}
 	}
 }
+
+func TestFoldLinesFollowTheTerminalHeight(t *testing.T) {
+	folds := make([]foldPair, 10)
+	for i := range folds {
+		folds[i] = foldPair{keep: "root" + itoa(i), drop: "root" + itoa(i) + "/child"}
+	}
+	for rows := 5; rows <= 30; rows++ {
+		lines := foldLines(folds, rows)
+		if len(lines) > rows-4 {
+			t.Errorf("%d rows: %d lines will be clipped", rows, len(lines))
+		}
+		pairs := lines
+		omitted := 0
+		if strings.HasPrefix(lines[0], "... and ") {
+			pairs = lines[1:]
+			omitted = len(folds) - len(pairs)/2
+			if want := "... and " + itoa(omitted) + " more folds"; lines[0] != want {
+				t.Errorf("%d rows: %q, want %q", rows, lines[0], want)
+			}
+		}
+		if len(pairs)%2 != 0 || len(pairs)/2+omitted != len(folds) {
+			t.Errorf("%d rows: folds unaccounted for: %q", rows, lines)
+		}
+	}
+}

@@ -116,7 +116,6 @@ func TestContextMenuKeepsTheDashboardVisible(t *testing.T) {
 		open: true, title: "folder actions",
 		lines:   []string{"a folder", "with details"},
 		buttons: []string{"Rescan", "Close"},
-		start:   1,
 	})
 	frame := d.renderDashboard(30, 100)
 	if len(frame) != 30 {
@@ -159,7 +158,6 @@ func TestBandFocusMenuLeavesBandVisible(t *testing.T) {
 		open: true, title: "file details",
 		lines:   []string{"a file", "with evidence"},
 		buttons: []string{"Rescan", "Close"},
-		start:   d.menuStart(),
 	})
 	frame := d.renderDashboard(30, 100)
 	joined := strings.Join(frame, "\n")
@@ -375,7 +373,7 @@ func TestPromptNeverHidesWhatItIsAbout(t *testing.T) {
 	fitted := 0
 	for cols := 60; cols <= 200; cols += 5 {
 		for rows := 16; rows <= 60; rows += 4 {
-			d.setMenu(menuState{open: true, title: title, lines: lines, buttons: buttons, start: 1})
+			d.setMenu(menuState{open: true, title: title, lines: lines, buttons: buttons})
 			frame := strings.Join(d.renderDashboard(rows, cols), "\n")
 			if !d.menuFits(lines, buttons) {
 				continue
@@ -399,5 +397,114 @@ func TestFullscreenPromptShowsAWholeDigestAt80Columns(t *testing.T) {
 	frame := strings.Join(modalRows(24, 80, d.c, title, lines, buttons, 0), "\n")
 	if !strings.Contains(frame, strings.Repeat("a", 64)) || !strings.Contains(frame, strings.Repeat("b", 64)) {
 		t.Fatalf("digest cut off:\n%s", frame)
+	}
+}
+
+func TestDetailsNameTheCheckedPathBehindAnAlias(t *testing.T) {
+	d, _ := actionFixture(t)
+	lines := d.detailPane(0, 80, Failure{Path: "/synthetic/alias/f.bin",
+		CheckPath: "/synthetic/real/f.bin", Outcome: OutcomeMismatch})
+	if !contains(lines, "/synthetic/real/f.bin") {
+		t.Errorf("checked path missing:\n%s", strings.Join(lines, "\n"))
+	}
+	lines = d.detailPane(0, 80, Failure{Path: "/synthetic/f.bin",
+		CheckPath: "/synthetic/f.bin", Outcome: OutcomeMismatch})
+	if contains(lines, "checked ") {
+		t.Errorf("redundant checked path:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+// placementFixture has enough folders to scroll the tree and enough verdicts,
+// some of three lines, to scroll the log.
+func placementFixture(t *testing.T) *Display {
+	t.Helper()
+	d, _ := syntheticTree(t)
+	root := d.roots[0]
+	var files []File
+	for i := 0; i < 40; i++ {
+		files = append(files, File{Path: filepath.Join(root, "dir-"+itoa(100+i), "f.bin"), Size: 1})
+	}
+	d.BuildTree(files, d.roots)
+	counts := &Counters{}
+	for i, f := range files {
+		v := Verdict{Path: f.Path, Token: TokenOK, Size: 1}
+		if i%3 == 0 {
+			v = Verdict{Path: f.Path, Token: TokenMismatch, Outcome: OutcomeMismatch, Size: 1,
+				Detail: []string{"recorded x", "now      y"}}
+		}
+		counts.Add(v)
+		d.tree.begin(v.Path)
+		d.tree.finish(v)
+		d.CommitVerdict(v, v.Render(d.c))
+	}
+	d.ShowResults(results{counts: counts, roots: d.roots, status: 1})
+	return d
+}
+
+func TestPromptLeavesTheSelectedRowVisible(t *testing.T) {
+	d := placementFixture(t)
+	menu := menuState{open: true, title: "a prompt", lines: []string{"one", "two", "three"},
+		buttons: []string{"Rescan", "Close"}}
+	for _, tree := range []bool{true, false} {
+		d.treeMode.Store(tree)
+		for h := len(menu.lines) + contextMenuChrome; h <= 60; h++ {
+			for pos := 0; pos < 40; pos++ {
+				d.treeSel.Store(int32(pos))
+				d.streamOff.Store(int64(pos))
+				d.clearMenu()
+				plain := d.leftPane(h, 80, true)
+				first, last := d.cursorRows(plain)
+				if first < 0 {
+					t.Fatalf("tree=%v h=%d pos=%d: no selection drawn", tree, h, pos)
+				}
+				d.setMenu(menu)
+				rows := d.leftPane(h, 80, true)
+				if len(rows) != h {
+					t.Fatalf("tree=%v h=%d pos=%d: %d rows", tree, h, pos, len(rows))
+				}
+				at, top, bottom := -1, -1, -1
+				for i, row := range rows {
+					switch {
+					case row == plain[first]:
+						at = i
+					case strings.Contains(row, "a prompt"):
+						top = i
+					case strings.HasPrefix(row, bBL):
+						bottom = i
+					}
+				}
+				if at < 0 || top < 0 || bottom-top != len(menu.lines)+4 {
+					t.Fatalf("tree=%v h=%d pos=%d: selection at %d, prompt %d-%d:\n%s",
+						tree, h, pos, at, top, bottom, strings.Join(rows, "\n"))
+				}
+				// Against the selection, not merely somewhere in the pane.
+				below, above := top-at-(last-first), at-bottom
+				if below != 2 && above != 2 && h > len(menu.lines)+contextMenuChrome+2 {
+					t.Fatalf("tree=%v h=%d pos=%d: prompt is %d below, %d above the selection:\n%s",
+						tree, h, pos, below, above, strings.Join(rows, "\n"))
+				}
+			}
+		}
+	}
+}
+
+func TestHealthyFileDetailsMatchTheFailureView(t *testing.T) {
+	good := sha256Hex("abc")
+	d, files := scannedFixture(t, []*string{&good})
+	joined := strings.Join(d.fileDetailLines(files[0].Path), "\n")
+	for _, want := range []string{"file      3 bytes\n", "modified  ", "sidecar   64 bytes", "result    ok"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("details lack %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestLongPathDoesNotPushThePromptOutOfThePane(t *testing.T) {
+	d := placementFixture(t)
+	long := "/synthetic/" + strings.Repeat("deep/", 30) + "final-name"
+	d.renderDashboard(40, 106)
+	lines := []string{"scope: " + d.menuPath(long), "why"}
+	if !strings.HasSuffix(lines[0], "final-name") || !d.menuFits(lines, []string{"OK"}) {
+		t.Errorf("prompt does not fit a %d cell pane: %q", d.paneW.Load(), lines[0])
 	}
 }

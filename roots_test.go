@@ -71,8 +71,8 @@ func TestResolveRootsDedupesCaseVariantsOnInsensitiveVolumes(t *testing.T) {
 	if len(roots) != 2 {
 		t.Fatalf("got %d roots, want both spellings retained: %+v", len(roots), roots)
 	}
-	if !sameName(filepath.Base(roots[0].clean), filepath.Base(roots[1].clean)) {
-		t.Errorf("case variants were not recognized: %+v", roots)
+	if !os.SameFile(roots[0].info, roots[1].info) {
+		t.Errorf("case variants do not name one directory: %+v", roots)
 	}
 }
 

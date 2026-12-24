@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/signal"
 	"sync/atomic"
@@ -15,8 +16,9 @@ const choiceInterrupted = -2
 // confirmChoice owns a screen for the lifetime of one question. Callers only
 // reach it on a terminal, so a missing screen means there is nothing to ask.
 // A signal during the prompt cancels it and restores the terminal before the
-// caller decides what status to return.
-func confirmChoice(out *os.File, c *colors, title string, lines []string, buttons []string, interrupted *atomic.Bool) int {
+// caller decides what status to return. The lines are asked for on every draw,
+// so a message that depends on the terminal height follows a resize.
+func confirmChoice(out *os.File, c *colors, title string, lines func(rows int) []string, buttons []string, interrupted *atomic.Bool) int {
 	rows, cols := terminalSize(out)
 	sc := NewScreen(out, rows, cols)
 
@@ -40,7 +42,9 @@ func confirmChoice(out *os.File, c *colors, title string, lines []string, button
 		}
 	}()
 
-	choice := askModalCancel(sc, c, title, lines, buttons, cancel)
+	choice := askModalCustom(sc, buttons, func(sel int) []string {
+		return modalRows(sc.rows, sc.cols, c, title, lines(sc.rows), buttons, sel)
+	}, false, cancel)
 	close(quit)
 	<-done
 	sc.Leave()
@@ -55,4 +59,23 @@ func confirmChoice(out *os.File, c *colors, title string, lines []string, button
 			return choice
 		}
 	}
+}
+
+// foldPair is one nested root and the root whose walk already covers it.
+type foldPair struct{ keep, drop string }
+
+// foldLines lists the folds that fit a terminal of this many rows, as whole
+// pairs, and counts the rest first where clipping cannot hide it.
+func foldLines(folds []foldPair, rows int) []string {
+	room := rows - 4 // the modal's own rows
+	shown := len(folds)
+	var lines []string
+	if 2*shown > room {
+		shown = maxInt((room-1)/2, 0)
+		lines = append(lines, fmt.Sprintf("... and %d more folds", len(folds)-shown))
+	}
+	for _, f := range folds[:shown] {
+		lines = append(lines, "keep   "+displayPath(f.keep), "drop   "+displayPath(f.drop))
+	}
+	return lines
 }

@@ -125,11 +125,13 @@ func (d *Display) fileDetailLines(path string) []string {
 	if failure != nil {
 		return d.detailPane(0, 80, *failure)
 	}
-	lines := []string{" " + menuPath(path)}
+	// The same reading as a failure gets, so a healthy file can be compared
+	// with a damaged one.
+	lines := d.detailPane(0, 80, Failure{Path: path, CheckPath: v.CheckPath, Outcome: v.Outcome})
 	if hasVerdict {
-		lines = append(lines, "", " "+v.Token, fmt.Sprintf(" %s bytes", exactBytes(v.Size)))
+		lines = append(lines, "", " result    "+v.Token)
 		for _, detail := range v.Detail {
-			lines = append(lines, " "+displayPath(detail))
+			lines = append(lines, "           "+displayPath(detail))
 		}
 	}
 	return lines
@@ -281,7 +283,7 @@ func (d *Display) noActionModal(act scopeAction, s actionScope) {
 		why = "there are no files in this scope"
 	}
 	_ = d.ask("nothing to do",
-		[]string{"scope: " + menuPath(s.path), why, "No files were changed."}, []string{"OK"})
+		[]string{"scope: " + d.menuPath(s.path), why, "No files were changed."}, []string{"OK"})
 }
 
 const (
@@ -306,11 +308,10 @@ func (d *Display) prompt(title string, lines func() []string, buttons []string, 
 	if sc == nil {
 		return choiceDismissed
 	}
-	start := d.menuStart()
 	choice := askModalCustom(sc, buttons, func(sel int) []string {
 		text := lines()
 		d.setMenu(menuState{
-			open: true, title: title, lines: text, buttons: buttons, sel: sel, start: start,
+			open: true, title: title, lines: text, buttons: buttons, sel: sel,
 		})
 		frame := d.renderDashboard(sc.rows, sc.cols)
 		if !d.menuFits(text, buttons) {
@@ -360,7 +361,16 @@ func menuWidth(cols int, title string, lines, buttons []string) int {
 
 // menuPath shortens a path from the front: the end names the file or folder
 // being acted on, and a prompt that cuts it off does not say what it is about.
-func menuPath(path string) string { return tailRunes(displayPath(path), 72) }
+// It is cut to the pane where that leaves something readable, so a long path
+// does not push the prompt out of the pane and over the row it is about.
+func (d *Display) menuPath(path string) string {
+	const label = 7 // "scope: "
+	w := 72
+	if room := int(d.paneW.Load()) - 4 - label; room >= 40 && room < w {
+		w = room
+	}
+	return tailRunes(displayPath(path), w)
+}
 
 func fileCount(n int) string {
 	if n == 1 {
@@ -372,7 +382,7 @@ func fileCount(n int) string {
 // confirmRecreate asks twice, each time defaulting to No. Recreating replaces
 // the only record of what a file hashed to, so one confirmation is not enough.
 func (d *Display) confirmRecreate(s actionScope, n int) bool {
-	scope := "scope: " + menuPath(s.path)
+	scope := "scope: " + d.menuPath(s.path)
 	first := d.ask("recreate sidecars?",
 		[]string{
 			scope,
