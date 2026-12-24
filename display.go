@@ -1016,6 +1016,11 @@ func (d *Display) logGroups() []logGroup {
 	return groups
 }
 
+// oldestLogOffset is the offset that selects the first verdict in the log.
+func (d *Display) oldestLogOffset() int64 {
+	return int64(maxInt(len(d.logGroups())-1, 0))
+}
+
 func (d *Display) selectedLogGroup() (logGroup, int, bool) {
 	groups := d.logGroups()
 	if len(groups) == 0 {
@@ -1163,8 +1168,8 @@ func (d *Display) Scroll(n int) {
 		if off < 0 {
 			off = 0
 		}
-		if max := int64(len(d.logGroups())); off > max {
-			off = max
+		if oldest := d.oldestLogOffset(); off > oldest {
+			off = oldest
 		}
 		d.streamOff.Store(off)
 	}
@@ -1189,7 +1194,7 @@ func (d *Display) ScrollHome() {
 			d.MoveTree(-1 << 30)
 			return
 		}
-		d.streamOff.Store(int64(len(d.logGroups())))
+		d.streamOff.Store(d.oldestLogOffset())
 	}
 	d.repaint()
 }

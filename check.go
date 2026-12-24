@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 const hashExt = ".sha256"
@@ -22,6 +23,7 @@ var (
 	errInterrupted       = errors.New("interrupted")
 	errSidecarTooBig     = errors.New("sidecar is larger than a digest could be")
 	errSidecarNotRegular = errors.New("sidecar is not a regular file")
+	errFileNotRegular    = errors.New("no longer a regular file")
 )
 
 // isSHA256 decides whether a sidecar holds a digest.
@@ -85,11 +87,19 @@ type progressFn func(done int64)
 // hashFile computes the digest, reporting progress and honouring cancellation
 // mid-file. A 50 GiB original must not have to finish before Ctrl-C is felt.
 func hashFile(ctx context.Context, path string, buf []byte, prog progressFn, gate *pauseGate) (string, error) {
-	f, err := os.Open(path)
+	// Opened without blocking and typed through the handle. A path that was a
+	// file during the walk can be a FIFO by now, and a plain open of one waits
+	// for a writer where no cancellation can reach it.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err != nil {
+		return "", err
+	} else if !fi.Mode().IsRegular() {
+		return "", errFileNotRegular
+	}
 
 	h := sha256.New()
 	var done int64
@@ -207,6 +217,31 @@ func checkFile(ctx context.Context, f File, opts checkOpts, buf []byte, prog pro
 	v.Detail = []string{"recorded " + stored, "now      " + current}
 	v.Recorded, v.Computed = stored, current
 	return v
+}
+
+// stillReplaceable reports whether the file and sidecar are still the ones the
+// verdict described. A confirmation covers what was on screen: a sidecar that
+// was corrected since, or a file that was restored, is not what was agreed to.
+func stillReplaceable(was *Verdict, sidecar, current string) bool {
+	body, err := readSidecar(sidecar)
+	if was.Recorded == "" {
+		return errors.Is(err, errSidecarTooBig) || err == nil && body != "" && !isSHA256(body)
+	}
+	return err == nil && strings.EqualFold(body, was.Recorded) && strings.EqualFold(current, was.Computed)
+}
+
+// writeDigest replaces a sidecar's contents, writing before truncating. The
+// other order empties the file first, so a write that then failed destroyed
+// the old digest without recording a new one.
+func writeDigest(f interface {
+	io.WriterAt
+	Truncate(size int64) error
+}, digest string) error {
+	line := []byte(digest + "\n")
+	if _, err := f.WriteAt(line, 0); err != nil {
+		return err
+	}
+	return f.Truncate(int64(len(line)))
 }
 
 func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf []byte, prog progressFn, v Verdict, gate *pauseGate) Verdict {
@@ -335,6 +370,15 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 			}
 		}
 	}
+	if f.Replaces != nil && !stillReplaceable(f.Replaces, sidecar, current) {
+		// Report what is there now instead. This reads the file a second time,
+		// on a path that is only taken when something else changed it.
+		now := checkFile(ctx, f, checkOpts{}, buf, prog, gate)
+		if now.Token != "" && now.Outcome != OutcomeOK {
+			now.Detail = append(now.Detail, "changed since the scan, so the sidecar was not replaced")
+		}
+		return now
+	}
 	// A sidecar destination that is a link would write through it to a file
 	// outside the scanned tree. Refuse it rather than following the link.
 	if fi, err := os.Lstat(sidecar); err == nil {
@@ -360,11 +404,8 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 				err = serr
 			}
 		} else {
-			err = sf.Truncate(0)
+			err = writeDigest(sf, current)
 		}
-	}
-	if err == nil {
-		_, err = sf.WriteString(current + "\n")
 	}
 	if sf != nil {
 		cerr := sf.Close()
@@ -376,6 +417,10 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 		v.Token, v.Outcome = TokenIOError, OutcomeIOError
 		v.Detail = []string{"sidecar could not be written"}
 		v.Err = err
+		if f.Replaces != nil {
+			// The digest being replaced may exist nowhere else by now.
+			v.Recorded, v.Computed = f.Replaces.Recorded, current
+		}
 		return v
 	}
 	v.Created = true

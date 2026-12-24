@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -512,5 +514,136 @@ func TestLongPathDoesNotPushThePromptOutOfThePane(t *testing.T) {
 	lines := []string{"scope: " + d.menuPath(long), "why"}
 	if !strings.HasSuffix(lines[0], "final-name") || !d.menuFits(lines, []string{"OK"}) {
 		t.Errorf("prompt does not fit a %d cell pane: %q", d.paneW.Load(), lines[0])
+	}
+}
+
+func TestRecreateLeavesWhatChangedSinceTheScan(t *testing.T) {
+	good, wrong, junk := sha256Hex("abc"), sha256Hex("old"), "not a digest"
+	other := sha256Hex("other")
+	d, files := scannedFixture(t, []*string{&wrong, &wrong, &wrong, &junk})
+	s := actionScope{path: d.roots[0], files: files, folder: true}
+	agreed := d.filesFor(s, scopeRecreate)
+	if len(agreed) != 4 {
+		t.Fatalf("recreate applies to %v", names(agreed))
+	}
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(files[0].Path+hashExt, good)  // corrected elsewhere
+	write(files[1].Path+hashExt, other) // replaced by another record
+	write(files[2].Path, "new")         // the file itself was rewritten
+	write(files[3].Path+hashExt, other) // junk became a digest
+	d.processFiles(agreed, scopeRecreate)
+	for i, want := range []string{good, other, wrong, other} {
+		if got, err := readSidecar(files[i].Path + hashExt); err != nil || got != want {
+			t.Errorf("sidecar %d = %q, %v, want %q", i, got, err, want)
+		}
+	}
+	if c := d.res.counts; c.OK != 1 || c.Mismatch != 3 || c.Created != 0 {
+		t.Errorf("verdicts do not describe what is there now: %+v", c)
+	}
+	if v := d.verdicts[files[1].Path]; !contains(v.Detail, "was not replaced") {
+		t.Errorf("nothing says why: %q", v.Detail)
+	}
+}
+
+func TestFailedRecreateKeepsTheOldDigest(t *testing.T) {
+	wrong := sha256Hex("old")
+	d, files := scannedFixture(t, []*string{&wrong})
+	side := files[0].Path + hashExt
+	if err := os.Chmod(side, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := os.OpenFile(side, os.O_WRONLY, 0); err == nil {
+		f.Close()
+		t.Skip("permissions are not enforced for this user")
+	}
+	s := actionScope{path: files[0].Path, files: files}
+	d.processFiles(d.filesFor(s, scopeRecreate), scopeRecreate)
+	if d.res.counts.IOErr != 1 {
+		t.Fatalf("write did not fail: %+v", d.res.counts)
+	}
+	if joined := strings.Join(d.fileDetailLines(files[0].Path), "\n"); !strings.Contains(joined, wrong) ||
+		strings.Contains(joined, "suspect the device") {
+		t.Errorf("details lost the old digest or blamed the file:\n%s", joined)
+	}
+}
+
+type fakeSidecar struct {
+	body     []byte
+	writeErr error
+}
+
+func (f *fakeSidecar) WriteAt(p []byte, off int64) (int, error) {
+	if f.writeErr != nil {
+		return 0, f.writeErr
+	}
+	if need := int(off) + len(p); need > len(f.body) {
+		f.body = append(f.body, make([]byte, need-len(f.body))...)
+	}
+	return copy(f.body[off:], p), nil
+}
+
+func (f *fakeSidecar) Truncate(n int64) error { f.body = f.body[:n]; return nil }
+
+func TestWriteDigestNeverEmptiesTheSidecarFirst(t *testing.T) {
+	old := strings.Repeat("previous contents ", 10)
+	f := &fakeSidecar{body: []byte(old), writeErr: errors.New("no space")}
+	if err := writeDigest(f, sha256Hex("abc")); err == nil || string(f.body) != old {
+		t.Errorf("failed write left %q, %v", f.body, err)
+	}
+	f.writeErr = nil
+	if err := writeDigest(f, sha256Hex("abc")); err != nil || string(f.body) != sha256Hex("abc")+"\n" {
+		t.Errorf("sidecar = %q, %v", f.body, err)
+	}
+}
+
+func TestFileThatBecameAFIFODoesNotBlock(t *testing.T) {
+	good := sha256Hex("abc")
+	d, files := scannedFixture(t, []*string{&good})
+	if err := os.Remove(files[0].Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(files[0].Path, 0o644); err != nil {
+		t.Skipf("no FIFOs here: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.processFiles(files, scopeRescan)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("rescan is blocked on a FIFO")
+	}
+	if d.res.counts.IOErr != 1 {
+		t.Errorf("counts = %+v", d.res.counts)
+	}
+}
+
+func TestCollapsedRootStaysCollapsedAfterAnAction(t *testing.T) {
+	good := sha256Hex("abc")
+	d, files := scannedFixture(t, []*string{&good})
+	d.tree.toggle(d.roots[0])
+	d.processFiles(files, scopeRescan)
+	if rows := d.tree.rows(nil); len(rows) != 1 || rows[0].expanded {
+		t.Errorf("rescan opened a closed root: %+v", rows)
+	}
+}
+
+func TestLogScrollStopsAtTheOldestVerdict(t *testing.T) {
+	d := placementFixture(t)
+	d.treeMode.Store(false)
+	for name, reach := range map[string]func(){"home": d.ScrollHome, "scroll": func() { d.Scroll(-1000) }} {
+		reach()
+		oldest := d.selectedLogPath()
+		d.Scroll(1)
+		if d.selectedLogPath() == oldest {
+			t.Errorf("%s: the next step down did nothing", name)
+		}
 	}
 }

@@ -28,9 +28,14 @@ func TestScreenResizeRedrawsEveryRow(t *testing.T) {
 	defer out.Close()
 	s := NewScreen(out, 2, 8)
 	s.Enter()
-	s.Draw([]string{"old top", "old bottom"})
+	s.Draw([]string{"same top", "old bottom"})
+	// Only what the resize causes counts: Enter clears the screen as well.
+	before, err := out.Seek(0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	s.Resize(4, 12)
-	s.Draw([]string{"new top", "new second", "new third", "new bottom"})
+	s.Draw([]string{"same top", "new second", "new third", "new bottom"})
 	if err := out.Sync(); err != nil {
 		t.Fatal(err)
 	}
@@ -41,11 +46,11 @@ func TestScreenResizeRedrawsEveryRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := string(data)
+	text := string(data)[before:]
 	if !strings.Contains(text, "\033[2J") {
 		t.Fatal("resize did not clear the previous geometry")
 	}
-	for row, content := range []string{"new top", "new second", "new third", "new bottom"} {
+	for row, content := range []string{"same top", "new second", "new third", "new bottom"} {
 		if !strings.Contains(text, sprintfCSI(row+1, 1)+content) {
 			t.Errorf("row %d was not redrawn after resize: %q", row+1, text)
 		}

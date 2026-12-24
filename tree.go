@@ -177,7 +177,8 @@ func (t *fileTree) toggle(path string) {
 	}
 }
 
-// expansion is the set of directory paths the reader has opened. A rebuild
+// expansion records whether each directory is open. Closed ones are included,
+// since a rebuilt tree starts with its roots open. A rebuild
 // after an action must restore it: a folder that was open before the action
 // closing underneath the reader hides the result of what they just did.
 func (t *fileTree) expansion() map[string]bool {
@@ -185,8 +186,8 @@ func (t *fileTree) expansion() map[string]bool {
 	defer t.mu.Unlock()
 	m := make(map[string]bool, len(t.nodes))
 	for path, n := range t.nodes {
-		if !n.isFile && n.expanded {
-			m[path] = true
+		if !n.isFile {
+			m[path] = n.expanded
 		}
 	}
 	return m

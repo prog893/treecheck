@@ -58,6 +58,10 @@ func TestModalRowsTitleAndButtons(t *testing.T) {
 func TestModalRowsButtonHighlight(t *testing.T) {
 	_, lines, buttons := modalFixture()
 	plain := strings.Join(modalRows(24, 80, nil, "Confirm", lines, buttons, 1), "\n")
+	if !strings.Contains(plain, cursorMark+"[ "+buttons[1]+" ]") ||
+		strings.Contains(plain, cursorMark+"[ "+buttons[0]+" ]") {
+		t.Errorf("selection is not visible without color: %q", plain)
+	}
 	if strings.Contains(plain, "\033[") {
 		t.Errorf("nil colors must not emit escapes: %q", plain)
 	}

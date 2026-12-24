@@ -127,6 +127,13 @@ func assess(f Failure, fo forensics) []string {
 			}
 		}
 	case OutcomeIOError:
+		if len(f.Detail) > 0 && strings.HasPrefix(f.Detail[0], "sidecar") {
+			lines := []string{f.Detail[0]}
+			if f.Err != nil {
+				lines = append(lines, displayPath(f.Err.Error()))
+			}
+			return append(lines, "a problem with the sidecar, not a reading of the file")
+		}
 		if fo.fileErr != nil {
 			return []string{"the file could not be examined: " + displayPath(fo.fileErr.Error())}
 		}

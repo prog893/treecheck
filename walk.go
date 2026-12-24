@@ -25,6 +25,10 @@ type File struct {
 	// DestKey identifies the sidecar destination by the directory handle
 	// used during enumeration and the entry name, not by a later path lookup.
 	DestKey string
+	// Replaces is the verdict that made a file eligible to have its sidecar
+	// overwritten. Only the results view sets it: -f on the command line does
+	// not rest on an earlier reading.
+	Replaces *Verdict
 }
 
 type walkResult struct {

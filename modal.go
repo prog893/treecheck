@@ -82,18 +82,23 @@ func modalRows(rows, cols int, c *colors, title string, lines []string, buttons 
 	return frame
 }
 
-// modalButtonRow renders the buttons as "[ label ]" groups separated by one
-// space. The selected group is the only styled text in the modal.
+// modalButtonRow renders the buttons as "[ label ]" groups, each after one cell
+// that holds the cursor for the selected one. Color alone would leave every
+// button looking the same under NO_COLOR, including Yes and No.
 func modalButtonRow(buttons []string, c *colors, sel int) string {
 	parts := make([]string, len(buttons))
 	for i, label := range buttons {
 		part := "[ " + label + " ]"
-		if i == sel && c != nil {
-			part = c.cyan(part)
+		lead := " "
+		if i == sel {
+			lead = cursorMark
+			if c != nil {
+				lead, part = c.cyan(lead), c.cyan(part)
+			}
 		}
-		parts[i] = part
+		parts[i] = lead + part
 	}
-	return strings.Join(parts, " ")
+	return strings.Join(parts, "")
 }
 
 // menuBox is the compact box used by both the centered modal and the
