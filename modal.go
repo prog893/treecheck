@@ -38,16 +38,14 @@ func modalRows(rows, cols int, c *colors, title string, lines []string, buttons 
 	if n := visibleLen(plainButtons) + 4; n > w {
 		w = n
 	}
-	avail := cols - 4
-	if avail < 0 {
-		avail = 0
+	// The whole width, not a margin inside it: a digest row needs 79 cells,
+	// and half a digest at 80 columns is not evidence.
+	if w > cols {
+		w = cols
 	}
-	if w > avail {
-		w = avail
-	}
-	// A box needs two cells for its corners. Anything narrower carries no
-	// information, so leave a plain blank frame rather than a broken outline.
-	if w < 2 {
+	// A box this narrow carries no information, so leave a plain blank frame
+	// rather than a broken outline.
+	if cols < 6 {
 		return frame
 	}
 
@@ -98,6 +96,31 @@ func modalButtonRow(buttons []string, c *colors, sel int) string {
 	return strings.Join(parts, " ")
 }
 
+// menuBox is the compact box used by both the centered modal and the
+// contextual menu. Sharing it means the two presentations cannot drift: a
+// contextual menu shows the same title, lines and buttons as the fullscreen
+// fallback.
+func menuBox(c *colors, w int, title string, lines []string, buttons []string, sel int) []string {
+	if w < 2 {
+		return nil
+	}
+	if sel < 0 || sel >= len(buttons) {
+		sel = 0
+	}
+	box := []string{
+		hrule(bTL, bTR, w, title, nil),
+		boxRowFocus(w, "", c, false),
+	}
+	for _, line := range lines {
+		box = append(box, boxRowFocus(w, " "+line+" ", c, false))
+	}
+	// A blank row between the reading and the buttons: without it the last
+	// line of evidence and the actions read as one cramped block.
+	box = append(box, boxRowFocus(w, "", c, false))
+	box = append(box, boxRowFocus(w, " "+modalButtonRow(buttons, c, sel)+" ", c, false))
+	return append(box, hrule(bBL, bBR, w, "", nil))
+}
+
 const (
 	modalStay = iota
 	modalCancel
@@ -110,6 +133,10 @@ const (
 // choiceDismissed means the prompt was dismissed with Escape, q or n, as
 // opposed to interrupted (choiceInterrupted) or answered with a button index.
 const choiceDismissed = -1
+
+// choiceUnavailable means the terminal could not be read, so nobody was asked.
+// Like a dismissal it authorizes nothing, but it is not a request to stop.
+const choiceUnavailable = -3
 
 // modalAction maps one decoded key and the exact bytes that produced it to a
 // modal action. The decoder maps most single letters to keyNone, so those are
@@ -149,14 +176,20 @@ func askModal(sc *Screen, c *colors, title string, lines []string, buttons []str
 	return askModalCancel(sc, c, title, lines, buttons, nil)
 }
 
-// askModalCancel is askModal with a cancellation channel. Closing cancel ends
-// the wait with -2 and restores the terminal on the way out, so a pre-scan
-// prompt can be interrupted without leaving raw mode behind. Escape, q and n
-// return -1; Enter, y and o return the selected button index.
+// modalRenderer composes one frame of a prompt for a given selected button.
+type modalRenderer func(sel int) []string
+
+// askModalCustom owns the terminal until a button is chosen or the prompt is
+// dismissed. Escape, q and n return choiceDismissed; Enter, y and o return the
+// selected button index. Enter never dismisses: a modal that opens with Enter
+// and closes with Enter needs a second Enter to get back to where it started.
+//
+// Closing cancel ends the wait with choiceInterrupted. A live prompt is redrawn
+// on every read timeout, for content that changes while it is open.
 //
 // The caller owns the screen lifecycle: this function only draws frames and
 // never enters or leaves the alternate buffer.
-func askModalCancel(sc *Screen, c *colors, title string, lines []string, buttons []string, cancel <-chan struct{}) int {
+func askModalCustom(sc *Screen, buttons []string, render modalRenderer, live bool, cancel <-chan struct{}) int {
 	if sc == nil {
 		return choiceDismissed
 	}
@@ -172,18 +205,18 @@ func askModalCancel(sc *Screen, c *colors, title string, lines []string, buttons
 		return choiceInterrupted
 	}
 	sel := 0
-	sc.Draw(modalRows(sc.rows, sc.cols, c, title, lines, buttons, sel))
+	sc.Draw(render(sel))
 
 	tty, err := os.OpenFile("/dev/tty", os.O_RDONLY, 0)
 	if err != nil {
-		return choiceDismissed
+		return choiceUnavailable
 	}
 	defer tty.Close()
 	// A timed read, so a closed cancel channel or a resized terminal is
 	// noticed within a decisecond rather than never.
 	restore, ok := rawModeTimed(tty, 1)
 	if !ok {
-		return choiceDismissed
+		return choiceUnavailable
 	}
 	defer restore()
 
@@ -210,7 +243,9 @@ func askModalCancel(sc *Screen, c *colors, title string, lines []string, buttons
 			}
 			if rows, cols := terminalSize(sc.out); rows != sc.rows || cols != sc.cols {
 				sc.Resize(rows, cols)
-				sc.Draw(modalRows(sc.rows, sc.cols, c, title, lines, buttons, sel))
+				sc.Draw(render(sel))
+			} else if live {
+				sc.Draw(render(sel))
 			}
 			if len(pending) > 0 && pending[0] == 0x1b {
 				// decodeOne left an incomplete escape pending. Give a
@@ -247,9 +282,18 @@ func askModalCancel(sc *Screen, c *colors, title string, lines []string, buttons
 					} else {
 						sel = (sel - 1 + len(buttons)) % len(buttons)
 					}
-					sc.Draw(modalRows(sc.rows, sc.cols, c, title, lines, buttons, sel))
+					sc.Draw(render(sel))
 				}
 			}
 		}
 	}
+}
+
+// askModalCancel is askModal with a cancellation channel. Closing cancel ends
+// the wait with choiceInterrupted, so a pre-scan prompt can be interrupted
+// without leaving raw mode behind.
+func askModalCancel(sc *Screen, c *colors, title string, lines []string, buttons []string, cancel <-chan struct{}) int {
+	return askModalCustom(sc, buttons, func(sel int) []string {
+		return modalRows(sc.rows, sc.cols, c, title, lines, buttons, sel)
+	}, false, cancel)
 }

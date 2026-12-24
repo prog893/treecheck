@@ -1,0 +1,403 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func actionFixture(t *testing.T) (*Display, []File) {
+	t.Helper()
+	d, files := syntheticTree(t)
+	verdicts := []Verdict{
+		{Path: files[0].Path, Token: TokenMismatch, Outcome: OutcomeMismatch, Size: 1,
+			Recorded: strings.Repeat("a", 64), Computed: strings.Repeat("b", 64)},
+		{Path: files[1].Path, Token: TokenMissing, Outcome: OutcomeMissing, Size: 1},
+		{Path: files[2].Path, Token: TokenOK, Outcome: OutcomeOK, Size: 1},
+	}
+	counts := &Counters{}
+	for _, v := range verdicts {
+		counts.Add(v)
+		d.tree.begin(v.Path)
+		d.tree.finish(v)
+		d.CommitVerdict(v, v.Render(d.c))
+	}
+	d.ShowResults(results{counts: counts, roots: d.roots, status: 1})
+	return d, files
+}
+
+func TestFolderActionShowsFullBreakdownWithoutFilter(t *testing.T) {
+	d, _ := actionFixture(t)
+	scope, ok := d.selectedScope()
+	if !ok || !scope.folder {
+		t.Fatalf("scope = %+v, %v, want the selected folder", scope, ok)
+	}
+	title, lines, buttons, acts := d.actionModalContent(scope)
+	if title != "folder actions" {
+		t.Fatalf("title = %q", title)
+	}
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{"3 files in subtree", "1 mismatched",
+		"1 without sidecar", "1 verified"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("breakdown missing %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "filter:") {
+		t.Errorf("unfiltered breakdown mentions a filter:\n%s", joined)
+	}
+	all := strings.Join(buttons, " ")
+	for _, want := range []string{"Rescan 3", "Create missing 1", "Recreate 1", "Close"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("buttons missing %q: %s", want, all)
+		}
+	}
+	if strings.Contains(all, "Stats") {
+		t.Errorf("stats is still a button: %s", all)
+	}
+	if len(acts) != len(buttons) {
+		t.Fatalf("%d actions for %d buttons", len(acts), len(buttons))
+	}
+}
+
+func TestFolderActionNamesTheFilter(t *testing.T) {
+	d, _ := actionFixture(t)
+	for i, f := range statFilters {
+		if f.label == "mismatched" {
+			d.statSel.Store(int32(i))
+		}
+	}
+	scope, ok := d.selectedScope()
+	if !ok {
+		t.Fatal("no scope")
+	}
+	_, lines, _, _ := d.actionModalContent(scope)
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "filter: mismatched") ||
+		!strings.Contains(joined, "1 of 3 files in this folder match") {
+		t.Fatalf("filter not described in the action modal:\n%s", joined)
+	}
+}
+
+func TestBandFocusOpensFileDetailsWithActions(t *testing.T) {
+	d, files := actionFixture(t)
+	d.focus.Store(focusBand)
+	scope, ok := d.selectedScope()
+	if !ok || scope.folder || scope.path != files[0].Path {
+		t.Fatalf("band scope = %+v, %v", scope, ok)
+	}
+	title, lines, buttons, acts := d.actionModalContent(scope)
+	if title != "file details" {
+		t.Fatalf("title = %q", title)
+	}
+	if !contains(lines, strings.Repeat("a", 64)) {
+		t.Fatalf("file details lost the recorded digest:\n%s", strings.Join(lines, "\n"))
+	}
+	if !strings.Contains(strings.Join(buttons, " "), "Recreate") || len(acts) != len(buttons) {
+		t.Fatalf("file details have no actions: %v", buttons)
+	}
+}
+
+func TestContextMenuKeepsTheDashboardVisible(t *testing.T) {
+	d, _ := actionFixture(t)
+	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.screen = NewScreen(devnull, 30, 100)
+	d.screen.Enter()
+	defer d.screen.Leave()
+
+	d.setMenu(menuState{
+		open: true, title: "folder actions",
+		lines:   []string{"a folder", "with details"},
+		buttons: []string{"Rescan", "Close"},
+		start:   1,
+	})
+	frame := d.renderDashboard(30, 100)
+	if len(frame) != 30 {
+		t.Fatalf("frame has %d rows, want 30", len(frame))
+	}
+	for i, row := range frame {
+		if w := visibleLen(row); w > 100 {
+			t.Errorf("row %d is %d cells wide", i, w)
+		}
+	}
+	joined := strings.Join(frame, "\n")
+	if !strings.Contains(joined, "folder actions") || !strings.Contains(joined, "[ Rescan ]") {
+		t.Fatalf("menu not drawn:\n%s", joined)
+	}
+	if !strings.Contains(frame[0], "treecheck") {
+		t.Fatal("context menu erased the dashboard header")
+	}
+	if !strings.Contains(joined, "needs attention") {
+		t.Fatal("context menu covered the problem band")
+	}
+	menuRow := -1
+	for i, row := range frame {
+		if strings.Contains(row, "folder actions") {
+			menuRow = i
+			break
+		}
+	}
+	if menuRow < 0 || !strings.HasPrefix(frame[menuRow], bV) {
+		t.Fatalf("menu broke the pane border at row %d: %q", menuRow, frame[menuRow])
+	}
+	if menuRow > 0 && strings.Contains(frame[menuRow-1], "vault-") {
+		t.Errorf("no blank row before the menu: %q", frame[menuRow-1])
+	}
+}
+
+func TestBandFocusMenuLeavesBandVisible(t *testing.T) {
+	d, _ := actionFixture(t)
+	d.focus.Store(focusBand)
+	d.setMenu(menuState{
+		open: true, title: "file details",
+		lines:   []string{"a file", "with evidence"},
+		buttons: []string{"Rescan", "Close"},
+		start:   d.menuStart(),
+	})
+	frame := d.renderDashboard(30, 100)
+	joined := strings.Join(frame, "\n")
+	if !strings.Contains(joined, "needs attention") {
+		t.Fatal("menu covered the problem band")
+	}
+	for i, row := range frame {
+		if strings.Contains(row, "file details") {
+			if i < 8 {
+				t.Fatalf("menu anchored at row %d, away from the selected band row", i)
+			}
+			return
+		}
+	}
+	t.Fatal("menu not drawn")
+}
+
+func TestFileDetailsShowCreatedAndModified(t *testing.T) {
+	d, _ := actionFixture(t)
+	path := filepath.Join(t.TempDir(), "f.bin")
+	if err := os.WriteFile(path, []byte("abc"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lines := d.detailPane(0, 80, Failure{Path: path, Outcome: OutcomeMismatch})
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "created") || !strings.Contains(joined, "modified") {
+		t.Fatalf("dates are missing:\n%s", joined)
+	}
+	if strings.Contains(joined, "mode ") {
+		t.Fatalf("uninteresting mode still shown:\n%s", joined)
+	}
+}
+
+// scannedFixture is a display over real files, each holding "abc", scanned
+// once. sidecars gives each file's sidecar contents; nil means no sidecar.
+func scannedFixture(t *testing.T, sidecars []*string) (*Display, []File) {
+	t.Helper()
+	root := t.TempDir()
+	files := make([]File, len(sidecars))
+	for i, sc := range sidecars {
+		files[i] = File{Path: filepath.Join(root, "f"+string(rune('a'+i))+".bin"), Size: 3}
+		if err := os.WriteFile(files[i].Path, []byte("abc"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if sc != nil {
+			if err := os.WriteFile(files[i].Path+hashExt, []byte(*sc), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { devnull.Close() })
+	d := NewDisplay(NewRenderer(devnull), newColors(false), 4, len(files), int64(3*len(files)),
+		[]string{root}, "Verify only", true)
+	d.BuildTree(files, []string{root})
+	counts := &Counters{}
+	for _, f := range files {
+		v := checkFile(context.Background(), f, checkOpts{}, make([]byte, 64), nil, nil)
+		counts.Add(v)
+		d.CommitVerdict(v, v.Render(d.c))
+	}
+	d.ShowResults(results{counts: counts, roots: d.roots,
+		status: counts.ExitCode(false, false, false, false)})
+	return d, files
+}
+
+func names(files []File) []string {
+	out := make([]string, len(files))
+	for i, f := range files {
+		out[i] = filepath.Base(f.Path)
+	}
+	return out
+}
+
+func TestActionsTouchOnlyTheFilesTheyCount(t *testing.T) {
+	good, wrong, junk, empty := sha256Hex("abc"), sha256Hex("old"), "not a digest", ""
+	d, files := scannedFixture(t, []*string{&good, &wrong, &junk, &empty, nil})
+	s := actionScope{path: d.roots[0], files: files, folder: true}
+	for act, want := range map[scopeAction][]string{
+		scopeRescan:        {"fa.bin", "fb.bin", "fc.bin", "fd.bin", "fe.bin"},
+		scopeCreateMissing: {"fd.bin", "fe.bin"},
+		scopeRecreate:      {"fb.bin", "fc.bin"},
+	} {
+		if got := names(d.filesFor(s, act)); !reflect.DeepEqual(got, want) {
+			t.Errorf("action %d applies to %v, want %v", act, got, want)
+		}
+	}
+
+	// A verified file that rots after the scan must keep the digest that
+	// proves it when the folder around it is recreated.
+	if err := os.WriteFile(files[0].Path, []byte("rot"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d.processFiles(d.filesFor(s, scopeRecreate), scopeRecreate)
+	for i, want := range []string{good, good, good, empty} {
+		if got, err := readSidecar(files[i].Path + hashExt); err != nil || got != want {
+			t.Errorf("sidecar %d = %q, %v, want %q", i, got, err, want)
+		}
+	}
+	if _, err := os.Stat(files[4].Path + hashExt); !os.IsNotExist(err) {
+		t.Errorf("recreate wrote a sidecar it did not count: %v", err)
+	}
+	if n := d.res.counts.Created; n != 2 {
+		t.Errorf("created = %d, want 2", n)
+	}
+}
+
+func TestRescanNeverWritesAndUpdatesTheStatus(t *testing.T) {
+	good := sha256Hex("abc")
+	d, files := scannedFixture(t, []*string{&good, &good})
+	if d.res.status != 0 {
+		t.Fatalf("clean fixture has status %d", d.res.status)
+	}
+	wrong := sha256Hex("old")
+	if err := os.WriteFile(files[0].Path+hashExt, []byte(wrong), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(files[1].Path + hashExt); err != nil {
+		t.Fatal(err)
+	}
+	// Evidence read before the rescan must not be shown after it.
+	d.forensicsFor(Failure{Path: files[1].Path, Outcome: OutcomeMissing})
+	if err := os.WriteFile(files[1].Path, []byte("longer"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d.processFiles(files, scopeRescan)
+	if fo := d.forensicsFor(Failure{Path: files[1].Path, Outcome: OutcomeMissing}); fo.fileSize != 6 {
+		t.Errorf("details show the size from before the rescan: %d", fo.fileSize)
+	}
+	if got, err := readSidecar(files[0].Path + hashExt); err != nil || got != wrong {
+		t.Errorf("rescan changed a sidecar: %q, %v", got, err)
+	}
+	if _, err := os.Stat(files[1].Path + hashExt); !os.IsNotExist(err) {
+		t.Errorf("rescan created a sidecar: %v", err)
+	}
+	if c := d.res.counts; c.Mismatch != 1 || c.Missing != 1 || d.res.status != 1 {
+		t.Errorf("after rescan: %+v, status %d", c, d.res.status)
+	}
+}
+
+func TestCanceledActionKeepsEarlierVerdicts(t *testing.T) {
+	good, wrong := sha256Hex("abc"), sha256Hex("old")
+	d, files := scannedFixture(t, []*string{&good, &wrong, nil})
+	// Sparse, and far more than can be hashed before the cancellation lands,
+	// so the action is stopped part-way through this file.
+	if err := os.Truncate(files[1].Path, 16<<30); err != nil {
+		t.Skipf("no large sparse files here: %v", err)
+	}
+	quit := make(chan struct{})
+	d.quit = quit
+	time.AfterFunc(50*time.Millisecond, func() { close(quit) })
+	d.processFiles(files, scopeRescan)
+	c := d.res.counts
+	if c.Scanned != 3 || c.OK != 1 || c.Mismatch != 1 || c.Missing != 1 || c.Unreached != 0 {
+		t.Errorf("canceled action changed the counts: %+v", c)
+	}
+	if got := d.verdicts[files[1].Path].Computed; got != good {
+		t.Errorf("the canceled file was hashed to the end: %s", got)
+	}
+}
+
+func TestCreateMissingKeepsASidecarThatAppearedSinceTheScan(t *testing.T) {
+	d, files := scannedFixture(t, []*string{nil})
+	wrong := sha256Hex("old")
+	if err := os.WriteFile(files[0].Path+hashExt, []byte(wrong), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d.processFiles(files, scopeCreateMissing)
+	if got, err := readSidecar(files[0].Path + hashExt); err != nil || got != wrong {
+		t.Errorf("create missing replaced a sidecar: %q, %v", got, err)
+	}
+	if d.res.counts.Mismatch != 1 {
+		t.Errorf("the disagreement was not reported: %+v", d.res.counts)
+	}
+}
+
+func TestActionKeepsProblemOrderAndSelection(t *testing.T) {
+	d, files := scannedFixture(t, make([]*string, 20))
+	d.focus.Store(focusBand)
+	d.SelectLast()
+	d.processFiles(files[:1], scopeRescan)
+	for i, f := range d.res.counts.Failures {
+		if f.Path != files[i].Path {
+			t.Fatalf("problem %d is %s, want %s", i, f.Path, files[i].Path)
+		}
+	}
+	if s, ok := d.selectedScope(); !ok || s.path != files[19].Path {
+		t.Fatalf("selection moved to %+v, %v", s, ok)
+	}
+	// Repairing the selected last row must leave a row Enter can open.
+	d.processFiles(files[15:], scopeCreateMissing)
+	if s, ok := d.selectedScope(); !ok || s.path != files[14].Path {
+		t.Fatalf("selection after the list shrank = %+v, %v", s, ok)
+	}
+}
+
+func TestPromptNeverHidesWhatItIsAbout(t *testing.T) {
+	d, files := actionFixture(t)
+	long := filepath.Join("/synthetic", strings.Repeat("deep/", 30), "final-name.bin")
+	for _, lines := range [][]string{
+		d.detailPane(0, 80, Failure{Path: long, Outcome: OutcomeMismatch}),
+		d.fileDetailLines(long),
+	} {
+		if !strings.Contains(lines[0], "final-name.bin") {
+			t.Errorf("prompt cut off the file name: %q", lines[0])
+		}
+	}
+	// Wherever the pane is said to have room, all of the prompt is on screen.
+	title, lines, buttons, _ := d.actionModalContent(d.scopeForPath(files[0].Path))
+	fitted := 0
+	for cols := 60; cols <= 200; cols += 5 {
+		for rows := 16; rows <= 60; rows += 4 {
+			d.setMenu(menuState{open: true, title: title, lines: lines, buttons: buttons, start: 1})
+			frame := strings.Join(d.renderDashboard(rows, cols), "\n")
+			if !d.menuFits(lines, buttons) {
+				continue
+			}
+			fitted++
+			for _, want := range append([]string{"[ Close ]"}, lines...) {
+				if !strings.Contains(frame, strings.TrimRight(want, " ")) {
+					t.Fatalf("%dx%d: prompt lost %q", rows, cols, want)
+				}
+			}
+		}
+	}
+	if fitted == 0 {
+		t.Fatal("the prompt never fits the pane at any size")
+	}
+}
+
+func TestFullscreenPromptShowsAWholeDigestAt80Columns(t *testing.T) {
+	d, files := actionFixture(t)
+	title, lines, buttons, _ := d.actionModalContent(d.scopeForPath(files[0].Path))
+	frame := strings.Join(modalRows(24, 80, d.c, title, lines, buttons, 0), "\n")
+	if !strings.Contains(frame, strings.Repeat("a", 64)) || !strings.Contains(frame, strings.Repeat("b", 64)) {
+		t.Fatalf("digest cut off:\n%s", frame)
+	}
+}

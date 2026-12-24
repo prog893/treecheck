@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -36,6 +37,91 @@ func TestGatherUsesCheckedPath(t *testing.T) {
 	})
 	if !fo.fileOK || !fo.sideOK {
 		t.Errorf("forensics did not open the checked path: %+v", fo)
+	}
+}
+
+func TestScopedCreateAndRecreateSidecars(t *testing.T) {
+	root := t.TempDir()
+	scope := filepath.Join(root, "inside")
+	outside := filepath.Join(root, "outside")
+	for _, dir := range []string{scope, outside} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := []File{
+		{Path: filepath.Join(scope, "mismatch.bin"), Size: 3},
+		{Path: filepath.Join(scope, "missing.bin"), Size: 3},
+		{Path: filepath.Join(outside, "untouched.bin"), Size: 3},
+	}
+	for _, f := range files {
+		if err := os.WriteFile(f.Path, []byte("abc"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(files[0].Path+hashExt, []byte(sha256Hex("old")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := NewDisplay(NewRenderer(devnull), newColors(false), 1, len(files), 9,
+		[]string{root}, "Verify only", true)
+	d.BuildTree(files, []string{root})
+	counts := &Counters{}
+	for _, f := range files {
+		v := checkFile(context.Background(), f, checkOpts{}, make([]byte, 64), nil, nil)
+		counts.Add(v)
+		d.CommitVerdict(v, v.Render(d.c))
+	}
+	d.ShowResults(results{counts: counts, roots: d.roots, status: 1})
+
+	if got := len(d.filesUnder(scope)); got != 2 {
+		t.Fatalf("scope contains %d files, want 2", got)
+	}
+	inScope := actionScope{path: scope, files: d.filesUnder(scope), folder: true}
+	d.tree.toggle(scope)
+	d.processFiles(d.filesFor(inScope, scopeCreateMissing), scopeCreateMissing)
+	if row, ok := findRow(d.tree.rows(nil), filepath.Base(scope)); !ok || !row.expanded {
+		t.Fatalf("rescan collapsed the open folder: %+v, %v", row, ok)
+	}
+	if got, err := readSidecar(files[1].Path + hashExt); err != nil || got != sha256Hex("abc") {
+		t.Fatalf("missing sidecar = %q, %v", got, err)
+	}
+	if got, err := readSidecar(files[0].Path + hashExt); err != nil || got != sha256Hex("old") {
+		t.Fatalf("create-missing overwrote existing sidecar: %q, %v", got, err)
+	}
+	if d.res.counts.Mismatch != 1 || d.res.counts.Missing != 1 {
+		t.Fatalf("refreshed counts = %+v", d.res.counts)
+	}
+	var missingFilter int
+	for i, filter := range statFilters {
+		if filter.label == "missing sidecar" {
+			missingFilter = i
+		}
+	}
+	d.statSel.Store(int32(missingFilter))
+	rootRows := d.tree.rows(nil)
+	if stats, ok := d.tree.stats(rootRows[0].path, nil); !ok || stats.inflight != 0 {
+		t.Fatalf("rebuilt tree inflight count = %+v, found=%v", stats, ok)
+	}
+	detail := strings.Join(d.folderLines(rootRows[0].path), "\n")
+	if !strings.Contains(detail, "filter: missing sidecar") ||
+		!strings.Contains(detail, "1 of 3 files in this folder match") {
+		t.Fatalf("directory stats did not distinguish scope from filter:\n%s", detail)
+	}
+
+	d.processFiles(d.filesFor(inScope, scopeRecreate), scopeRecreate)
+	if got, err := readSidecar(files[0].Path + hashExt); err != nil || got != sha256Hex("abc") {
+		t.Fatalf("recreated sidecar = %q, %v", got, err)
+	}
+	if d.res.counts.Mismatch != 0 || d.res.counts.Created != 2 {
+		t.Fatalf("recreated counts = %+v", d.res.counts)
+	}
+	if _, err := os.Stat(files[2].Path + hashExt); !os.IsNotExist(err) {
+		t.Fatalf("out-of-scope sidecar changed: %v", err)
 	}
 }
 

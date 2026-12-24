@@ -33,6 +33,7 @@ KEYS (on a terminal, unless --log):
   up, down, j, k  Scroll or select in the focused pane (PgUp, PgDn, g, G too)
   space           Show or hide the worker rows while scanning
   left, right     Collapse or expand a folder in tree view
+  enter           Details and actions for the selected row, once finished
   p               Pause or resume the hashing
   v               Toggle between tree and log views
   q               Stop and exit

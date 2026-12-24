@@ -48,12 +48,12 @@ func fakeDisplay(jobs int) *Display {
 		s.done.Store(s.size.Load() * int64(20+i*17) / 100)
 	}
 	d.recent = []recentLine{
-		{OutcomeOK, "ok       /synthetic/vol1/reel_alpha_0709_C068.bin"},
-		{OutcomeOK, "ok       /synthetic/vol1/reel_alpha_0709_C069.bin"},
-		{OutcomeMismatch, "MISMATCH /synthetic/vol1/reel_alpha_0709_C070.bin"},
-		{OutcomeMismatch, "         recorded 8516299eda3b1cf414041e1e695c9338692dee6af8de11ec68000bde8ebdf0fd"},
-		{OutcomeMismatch, "         now      b6f00f283e24783b68eb63deb8c6f492dfafd29a45a11fa7c2725869596f81f4"},
-		{OutcomeOK, "ok       /synthetic/vol1/reel_beta_0709_C002.bin"},
+		{outcome: OutcomeOK, text: "ok       /synthetic/vol1/reel_alpha_0709_C068.bin", group: 0},
+		{outcome: OutcomeOK, text: "ok       /synthetic/vol1/reel_alpha_0709_C069.bin", group: 1},
+		{outcome: OutcomeMismatch, text: "MISMATCH /synthetic/vol1/reel_alpha_0709_C070.bin", group: 2},
+		{outcome: OutcomeMismatch, text: "         recorded 8516299eda3b1cf414041e1e695c9338692dee6af8de11ec68000bde8ebdf0fd", group: 2},
+		{outcome: OutcomeMismatch, text: "         now      b6f00f283e24783b68eb63deb8c6f492dfafd29a45a11fa7c2725869596f81f4", group: 2},
+		{outcome: OutcomeOK, text: "ok       /synthetic/vol1/reel_beta_0709_C002.bin", group: 3},
 	}
 	d.rateHist = []int64{120, 180, 240, 310, 290, 340, 360, 355, 210, 90, 150, 280, 340, 350}
 	for i := range d.rateHist {
@@ -243,7 +243,8 @@ func TestHintsNeverTruncate(t *testing.T) {
 func TestFilterResetsStreamScroll(t *testing.T) {
 	d := fakeDisplay(4)
 	for i := 0; i < 50; i++ {
-		d.recent = append(d.recent, recentLine{OutcomeOK, "ok       f" + itoa(i)})
+		d.recent = append(d.recent, recentLine{outcome: OutcomeOK, path: "f" + itoa(i),
+			text: "ok       f" + itoa(i), group: i})
 	}
 	d.focus.Store(focusStream)
 	d.Scroll(-20)
@@ -464,8 +465,8 @@ func TestFilterAppliesToSelectionAndDetail(t *testing.T) {
 		t.Errorf("cursor row %q does not name %q", band[cursor], wantPath)
 	}
 	detail := strings.Join(d.leftPane(20, 70, true), "\n")
-	if !strings.Contains(detail, wantPath) {
-		t.Errorf("detail pane does not describe the selected file %q:\n%s", wantPath, detail)
+	if strings.Contains(detail, wantPath) {
+		t.Errorf("band focus opened details without Enter:\n%s", detail)
 	}
 }
 
@@ -478,7 +479,7 @@ func TestFilterWithNoMatchesLeavesNoStaleSelection(t *testing.T) {
 		t.Fatalf("band has %d rows, want the one saying the category is empty", got)
 	}
 	if detail := strings.Join(d.leftPane(20, 70, true), "\n"); strings.Contains(detail, "/root/f") {
-		t.Errorf("detail pane still describes a filtered-out file:\n%s", detail)
+		t.Errorf("band focus opened stale details:\n%s", detail)
 	}
 }
 

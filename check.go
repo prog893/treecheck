@@ -14,6 +14,10 @@ import (
 
 const hashExt = ".sha256"
 
+// detailNotDigest marks a sidecar that exists but holds something unusable. It
+// counts as missing, yet creating never replaces it: only an overwrite does.
+const detailNotDigest = "sidecar does not hold a SHA-256 digest"
+
 var (
 	errInterrupted       = errors.New("interrupted")
 	errSidecarTooBig     = errors.New("sidecar is larger than a digest could be")
@@ -166,7 +170,7 @@ func checkFile(ctx context.Context, f File, opts checkOpts, buf []byte, prog pro
 			v.Token, v.Outcome = TokenMissing, OutcomeMissing
 		case errors.Is(err, errSidecarTooBig):
 			v.Token, v.Outcome = TokenMissing, OutcomeMissing
-			v.Detail = []string{"sidecar does not hold a SHA-256 digest"}
+			v.Detail = []string{detailNotDigest}
 		default:
 			v.Token, v.Outcome = TokenIOError, OutcomeIOError
 			v.Detail = []string{"sidecar could not be read"}
@@ -181,7 +185,7 @@ func checkFile(ctx context.Context, f File, opts checkOpts, buf []byte, prog pro
 	}
 	if !isSHA256(stored) {
 		v.Token, v.Outcome = TokenMissing, OutcomeMissing
-		v.Detail = []string{"sidecar does not hold a SHA-256 digest"}
+		v.Detail = []string{detailNotDigest}
 		return v
 	}
 
@@ -216,7 +220,7 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 			switch {
 			case stored != "" && !isSHA256(stored):
 				v.Token, v.Outcome = TokenMissing, OutcomeMissing
-				v.Detail = []string{"sidecar does not hold a SHA-256 digest"}
+				v.Detail = []string{detailNotDigest}
 				return v
 			case stored != "" && opts.noVerify:
 				v.Token, v.Outcome = TokenSkipped, OutcomeUnverified
@@ -244,7 +248,7 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 			}
 		} else if errors.Is(err, errSidecarTooBig) {
 			v.Token, v.Outcome = TokenMissing, OutcomeMissing
-			v.Detail = []string{"sidecar does not hold a SHA-256 digest"}
+			v.Detail = []string{detailNotDigest}
 			return v
 		} else if errors.Is(err, errSidecarNotRegular) {
 			v.Token, v.Outcome = TokenIOError, OutcomeIOError
@@ -315,18 +319,18 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 			// ours to replace, even if it was empty at the first read.
 			if err == nil && body != "" {
 				v.Token, v.Outcome = TokenMissing, OutcomeMissing
-				v.Detail = []string{"sidecar does not hold a SHA-256 digest"}
+				v.Detail = []string{detailNotDigest}
 				return v
 			}
 			if errors.Is(err, errSidecarTooBig) {
 				v.Token, v.Outcome = TokenMissing, OutcomeMissing
-				v.Detail = []string{"sidecar does not hold a SHA-256 digest"}
+				v.Detail = []string{detailNotDigest}
 				return v
 			}
 			// A sidecar that appeared during hashing is not ours to replace.
 			if !hadSidecar && err == nil {
 				v.Token, v.Outcome = TokenMissing, OutcomeMissing
-				v.Detail = []string{"sidecar does not hold a SHA-256 digest"}
+				v.Detail = []string{detailNotDigest}
 				return v
 			}
 		}

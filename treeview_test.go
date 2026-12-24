@@ -218,6 +218,7 @@ func TestPostRunViewToggleKeepsTreeAndLogDistinctWithFailures(t *testing.T) {
 		Recorded: "synthetic-recorded",
 		Computed: "synthetic-computed",
 	}
+	d.CommitVerdict(Verdict{Path: files[0].Path, Outcome: OutcomeMismatch, Size: 1}, []string{"MISMATCH " + files[0].Path})
 	d.ShowResults(results{
 		counts: &Counters{Scanned: len(files), Mismatch: 1, Failures: []Failure{failure}},
 		roots:  d.roots,
@@ -237,23 +238,66 @@ func TestPostRunViewToggleKeepsTreeAndLogDistinctWithFailures(t *testing.T) {
 
 	d.CycleFocus()
 	d.CycleFocus()
-	if got := d.paneTitle(true); got != "detail" {
-		t.Fatalf("problem focus pane = %q, want detail", got)
+	if got := d.paneTitle(true); got != "log" {
+		t.Fatalf("tab focus changed pane to %q, want log", got)
 	}
-	if hint := d.hintText(true, false, 100); !strings.Contains(hint, "[v] dismiss") {
-		t.Errorf("detail view hint = %q, want dismiss", hint)
+	// Focus alone must not open details, but the problem band has to resolve
+	// the same file that Enter would open from the log.
+	if scope, ok := d.selectedScope(); !ok || scope.folder || scope.path != files[0].Path {
+		t.Fatalf("band focus scope = %+v, %v", scope, ok)
 	}
-	if rows := d.leftPane(8, 70, true); !contains(rows, "synthetic-recorded") {
-		t.Errorf("detail pane missing selected path:\n%s", strings.Join(rows, "\n"))
+	d.focus.Store(focusStream)
+	scope, ok := d.selectedScope()
+	if !ok || scope.path != files[0].Path {
+		t.Fatalf("log focus scope = %+v, %v", scope, ok)
+	}
+	if _, lines, _, _ := d.actionModalContent(scope); !contains(lines, "synthetic-recorded") {
+		t.Fatal("details did not include the recorded digest")
 	}
 
 	d.ToggleView()
-	if d.focus.Load() != focusStream || d.paneTitle(true) != "log" {
-		t.Error("v did not dismiss details back to the log")
-	}
-	d.ToggleView()
 	if got := d.paneTitle(true); got != "tree" {
-		t.Errorf("second v changed pane to %q, want tree", got)
+		t.Errorf("v changed pane to %q, want tree", got)
+	}
+}
+
+func TestLogVerdictIsOneScrollableGroup(t *testing.T) {
+	d, files := syntheticTree(t)
+	d.treeMode.Store(false)
+	d.CommitVerdict(Verdict{Path: files[0].Path, Token: TokenMismatch,
+		Outcome: OutcomeMismatch, Size: 17,
+		Detail: []string{"synthetic mismatch", "second line"}}, []string{
+		"MISMATCH " + files[0].Path,
+		"         synthetic mismatch",
+		"         second line",
+	})
+	d.CommitVerdict(Verdict{Path: files[1].Path, Token: TokenOK,
+		Outcome: OutcomeOK, Size: 1}, []string{"ok       " + files[1].Path})
+
+	lines := d.recentLines(4)
+	if strings.Contains(lines[2], cursorMark) || !strings.Contains(lines[3], cursorMark) {
+		t.Fatalf("cursor is not on the whole newest verdict: %#v", lines)
+	}
+	d.Scroll(-1)
+	lines = d.recentLines(4)
+	cursors := 0
+	for _, line := range lines {
+		if strings.Contains(line, cursorMark) {
+			cursors++
+		}
+	}
+	if cursors != 3 || !contains(lines, "synthetic mismatch") {
+		t.Fatalf("scroll did not select the three-line verdict: %#v", lines)
+	}
+	if path := d.selectedLogPath(); path != files[0].Path {
+		t.Fatalf("selected path = %q, want %q", path, files[0].Path)
+	}
+	d.ScrollEnd()
+	if got := d.recentLines(4); !contains(got, "synthetic mismatch") {
+		t.Fatal("ScrollEnd did not return to the newest verdict")
+	}
+	if scope, ok := d.selectedScope(); !ok || scope.path != files[1].Path {
+		t.Fatalf("log scope = %+v, %v", scope, ok)
 	}
 }
 

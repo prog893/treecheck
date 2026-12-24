@@ -223,6 +223,7 @@ func (d *Display) renderDashboard(rows, cols int) []string {
 
 	// Recorded for the page keys, which move by what is on screen.
 	d.paneH.Store(int32(bodyH))
+	d.paneW.Store(int32(streamW - 2))
 	d.bandH.Store(int32(len(band)))
 
 	out = append(out, d.bottomLine(cols, st, done))
@@ -239,52 +240,62 @@ func (d *Display) renderTooSmall(rows, cols int) []string {
 }
 
 // recentLines is the verdict stream, newest at the bottom so it reads the way
-// a scrolling log does.
+// a scrolling log does. The cursor marks every line of the selected verdict:
+// a mismatch is one file with three lines, not three files.
 func (d *Display) recentLines(h int) []string {
 	match, filtered := d.filter()
 	d.mu.Lock()
-	rec := make([]string, 0, len(d.recent))
+	rec := make([]recentLine, 0, len(d.recent))
 	for _, l := range d.recent {
 		if filtered && !match(l.outcome) {
 			continue
 		}
-		rec = append(rec, l.text)
+		rec = append(rec, l)
 	}
 	d.mu.Unlock()
 
-	// Scrolled back from the newest line, so the stream can be read rather
-	// than only watched.
-	off := int(d.streamOff.Load())
-	if off > len(rec) {
-		off = len(rec)
+	out := make([]string, h)
+	for i := range out {
+		out[i] = ""
 	}
-	end := len(rec) - off
-	if end < 0 {
-		end = 0
+	if len(rec) == 0 {
+		if filtered && h > 0 {
+			out[0] = " " + d.c.dim("no files in this category")
+		}
+		return out
+	}
+
+	sel := d.selectedGroupID()
+	end := len(rec)
+	if sel >= 0 {
+		for i := len(rec) - 1; i >= 0; i-- {
+			if rec[i].group == sel {
+				end = i + 1
+				break
+			}
+		}
 	}
 	start := end - h
 	if start < 0 {
 		start = 0
 	}
 	rec = rec[start:end]
-
-	out := make([]string, h)
-	for i := range out {
-		out[i] = ""
-	}
-	if len(rec) == 0 && filtered {
-		// A blank pane reads as something having gone wrong. Selecting a
-		// category with nothing in it is a perfectly good answer, and saying
-		// so is the difference between a result and an apparent fault.
-		if h > 0 {
-			out[0] = " " + d.c.dim("no files in this category")
-		}
-		return out
-	}
 	for i, l := range rec {
-		out[h-len(rec)+i] = " " + l
+		row := " " + l.text
+		if l.group == sel {
+			row = rowCursor(d.c, true) + l.text
+		}
+		out[h-len(rec)+i] = row
 	}
 	return out
+}
+
+func (d *Display) selectedGroupID() int {
+	g, _, ok := d.selectedLogGroup()
+	if !ok {
+		return -1
+	}
+	return g.group
 }
 
 // treeLines draws the folder tree into the left pane. One row per visible
@@ -550,12 +561,27 @@ func (d *Display) hintText(done, paused bool, w int) string {
 	if d.treeMode.Load() && d.tree != nil && d.focus.Load() == focusStream {
 		hints = append(hints, hint{"[←→] expand", "[←→]"})
 	}
+	if done {
+		label := "[enter] details"
+		switch d.focus.Load() {
+		case focusBand:
+			label = "[enter] details"
+		case focusStream:
+			if d.treeMode.Load() && d.tree != nil {
+				if row, ok := d.selectedTreeRow(); ok && !row.isFile {
+					label = "[enter] folder actions"
+				}
+			}
+		default:
+			label = ""
+		}
+		if label != "" {
+			hints = append(hints, hint{label, "[enter]"})
+		}
+	}
 	if d.dash && d.tree != nil {
 		view := "[v] tree"
-		switch {
-		case done && d.focus.Load() == focusBand:
-			view = "[v] dismiss"
-		case d.treeMode.Load():
+		if d.treeMode.Load() {
 			view = "[v] log"
 		}
 		hints = append(hints, hint{view, "[v]"})
@@ -776,31 +802,125 @@ func (d *Display) bandRows(w int) []string {
 	return rows
 }
 
-// leftPane is the tree or verdict stream until the selected failure in the
-// problem band is focused, when it shows that file's evidence.
+// leftPane is either the folder tree or the verdict stream. An open prompt is
+// drawn inside this pane, so the pane's borders and the problem band below are
+// left exactly as they were.
 func (d *Display) leftPane(h, w int, done bool) []string {
-	if done && d.focus.Load() == focusBand {
-		d.mu.Lock()
-		fs := d.visibleFailuresLocked()
-		sel := d.sel
-		d.mu.Unlock()
-		if len(fs) > 0 {
-			if sel >= len(fs) {
-				sel = len(fs) - 1
-			}
-			if sel < 0 {
-				sel = 0
-			}
-			return d.detailPane(h, w, fs[sel])
-		}
-	}
+	var out []string
 	if d.treeMode.Load() && d.tree != nil {
-		return d.treeLines(h, w)
+		out = d.treeLines(h, w)
+	} else {
+		out = d.recentLines(h)
 	}
-	if !done {
-		return d.recentLines(h)
+	return d.withMenu(out, h, w)
+}
+
+func (d *Display) withMenu(out []string, h, w int) []string {
+	m := d.menuCopy()
+	if !m.open || h <= 0 {
+		return out
 	}
-	return d.recentLines(h)
+	shown := m.lines
+	if max := h - 5; max >= 0 && len(shown) > max {
+		shown = shown[:max]
+	}
+	bw := menuWidth(w, m.title, shown, m.buttons)
+	if bw > w {
+		bw = w
+	}
+	box := menuBox(d.c, bw, m.title, shown, m.buttons, m.sel)
+	start := m.start
+	if d.focus.Load() == focusBand {
+		// The problem band is at the bottom. Put the prompt at the bottom of
+		// the left pane, beside the row that was selected, instead of at the
+		// top where it has no visible relationship to that row.
+		start = h - len(box) - 1
+	}
+	if start < 1 {
+		start = 1
+	}
+	if start+len(box) > h-1 {
+		start = h - 1 - len(box)
+	}
+	if start < 1 {
+		start = 1
+	}
+	for i, row := range box {
+		if start+i >= h {
+			break
+		}
+		out[start+i] = padVisible(row, w)
+	}
+	// A blank row on each side keeps the text of the menu away from the text
+	// it covers. The box and the content must not touch.
+	if start > 0 {
+		out[start-1] = ""
+	}
+	if start+len(box) < h {
+		out[start+len(box)] = ""
+	}
+	return out
+}
+
+func (d *Display) menuStart() int {
+	if d.focus.Load() == focusStream && d.treeMode.Load() && d.tree != nil {
+		rows := d.treeRows()
+		h := int(d.paneH.Load())
+		if h < 1 {
+			h = 1
+		}
+		sel := int(d.treeSel.Load())
+		if sel < 0 {
+			sel = 0
+		}
+		if sel >= len(rows) && len(rows) > 0 {
+			sel = len(rows) - 1
+		}
+		off := sel - h/2
+		if off < 0 {
+			off = 0
+		}
+		if len(rows) > h && off > len(rows)-h {
+			off = len(rows) - h
+		}
+		return sel - off + 1
+	}
+	return 1
+}
+
+// folderLines is the breakdown shown by the folder actions modal. With no
+// filter it is everything wrong in the subtree; with a filter it names the
+// filter and how many files in this folder match it.
+func (d *Display) folderLines(path string) []string {
+	match, filtered := d.filter()
+	var predicate func(Outcome) bool
+	if filtered {
+		predicate = match
+	}
+	stats, ok := d.tree.stats(path, predicate)
+	if !ok {
+		return []string{menuPath(path)}
+	}
+	lines := []string{
+		" " + menuPath(path),
+		"",
+		fmt.Sprintf("%d files in subtree", stats.total),
+		fmt.Sprintf("%d complete, %d in progress", stats.done, stats.inflight),
+		fmt.Sprintf("%d verified", stats.ok),
+		fmt.Sprintf("%d mismatched", stats.mismatch),
+		fmt.Sprintf("%d without sidecar", stats.missing),
+		fmt.Sprintf("%d I/O errors", stats.ioerr),
+	}
+	if filtered {
+		lines = append(lines, "",
+			"filter: "+d.filterLabel(),
+			fmt.Sprintf("%d of %d files in this folder match", stats.matched, stats.total))
+	}
+	return lines
+}
+
+func (d *Display) filterLabel() string {
+	return statFilters[int(d.statSel.Load())%len(statFilters)].label
 }
 
 func (d *Display) detailPane(h, w int, f Failure) []string {
@@ -810,11 +930,14 @@ func (d *Display) detailPane(h, w int, f Failure) []string {
 	add := func(format string, args ...any) {
 		out = append(out, truncVisible(" "+fmt.Sprintf(format, args...), w))
 	}
-	add("%s", d.c.cyan(displayPath(f.Path)))
+	add("%s", d.c.cyan(menuPath(f.Path)))
 	out = append(out, "")
 	if fo.fileOK {
-		add("file      %s   mode %v", exactBytes(fo.fileSize), fo.fileMode.Perm())
-		add("          %s", fo.fileMod.Format(time.RFC3339))
+		add("file      %s", exactBytes(fo.fileSize))
+		if !fo.fileBirth.IsZero() {
+			add("%s  %s", padRight(fo.birthLabel, 8), fo.fileBirth.Format(time.RFC3339))
+		}
+		add("modified  %s", fo.fileMod.Format(time.RFC3339))
 	} else {
 		add("file      %s", d.c.yellow("not present"))
 	}
@@ -840,7 +963,7 @@ func (d *Display) detailPane(h, w int, f Failure) []string {
 	}
 	if f.CheckedDiffers {
 		out = append(out, "")
-		add("checked   %s", displayPath(f.CheckPath))
+		add("checked   %s", tailRunes(displayPath(f.CheckPath), 68))
 	}
 	return out
 }
@@ -899,14 +1022,6 @@ func (d *Display) headerLine(w int) string {
 // paneTitle says what is in the stream pane, which changes with the run's
 // state but is never the name of the run.
 func (d *Display) paneTitle(done bool) string {
-	if done && d.focus.Load() == focusBand {
-		d.mu.Lock()
-		hasFailures := len(d.visibleFailuresLocked()) > 0
-		d.mu.Unlock()
-		if hasFailures {
-			return "detail"
-		}
-	}
 	if d.treeMode.Load() && d.tree != nil {
 		return "tree"
 	}

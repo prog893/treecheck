@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -31,6 +33,8 @@ type forensics struct {
 	fileSize   int64
 	fileMode   os.FileMode
 	fileMod    time.Time
+	fileBirth  time.Time
+	birthLabel string
 	sideOK     bool
 	sideSize   int64
 	sideMod    time.Time
@@ -51,6 +55,7 @@ func gather(f Failure) forensics {
 	if fi, err := os.Lstat(target); err == nil {
 		fo.fileOK = true
 		fo.fileSize, fo.fileMode, fo.fileMod = fi.Size(), fi.Mode(), fi.ModTime()
+		fo.fileBirth, fo.birthLabel = fileBirth(fi)
 	} else {
 		fo.fileErr = err
 	}
@@ -166,24 +171,62 @@ func assess(f Failure, fo forensics) []string {
 
 // results is everything the view needs to describe a finished run.
 type results struct {
-	counts  *Counters
-	roots   []string
-	mode    string
-	elapsed int64
-	status  int
+	counts     *Counters
+	roots      []string
+	mode       string
+	elapsed    int64
+	status     int
+	walkFailed bool
+	strict     bool
+	create     bool
 }
 
 // runResults keeps the live view on screen and turns it into the results view,
 // then waits. The frame does not change shape: the same panes carry problems
 // and evidence instead of workers and a stream, so nothing the reader was
-// looking at moves at the moment they have something to act on.
-func runResults(d *Display, res results) {
+// looking at moves at the moment they have something to act on. It returns the
+// exit status of the results as they stand when the view is left.
+func runResults(d *Display, res results) int {
 	// Wrapped, not "defer d.Screen().Leave()": the receiver of a deferred
 	// method call is evaluated when the defer is registered, which is before
 	// ShowResults has created the screen. That captured nil every time.
 	defer func() { d.Screen().Leave() }()
+	defer d.quitOnSignal()()
 	d.ShowResults(res)
-	readKeys(d)
+	d.resultsLoop()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.res.status
+}
+
+// resultsLoop alternates between browsing and the prompts Enter opens, so only
+// one of them ever reads the terminal.
+func (d *Display) resultsLoop() {
+	for readKeys(d) == keyEnter {
+		d.openSelectedDetails()
+	}
+}
+
+// quitOnSignal makes an interrupt leave the results view the way q does. With
+// the default disposition the process died where it stood, leaving the
+// alternate screen up and possibly a sidecar half written.
+func (d *Display) quitOnSignal() (stop func()) {
+	quit := make(chan struct{})
+	sigc := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	signal.Notify(sigc, syscall.SIGINT, syscall.SIGTERM)
+	d.quit = quit
+	go func() {
+		select {
+		case <-sigc:
+			close(quit)
+		case <-done:
+		}
+	}()
+	return func() {
+		signal.Stop(sigc)
+		close(done)
+	}
 }
 
 // runReviewStandalone shows the same results view for a run that printed its
@@ -195,23 +238,24 @@ func runReviewStandalone(out *os.File, c *colors, jobs int, res results) {
 	d.screen = NewScreen(out, rows, cols)
 	d.screen.Enter()
 	defer d.screen.Leave()
+	defer d.quitOnSignal()()
 	d.ShowResults(res)
-	readKeys(d)
+	d.resultsLoop()
 }
 
-// readKeys owns the terminal for the results view and returns when asked to
-// quit. Timed reads keep key handling responsive while also allowing resize
-// notifications to repaint the otherwise static results screen.
-func readKeys(d *Display) {
+// readKeys owns the terminal until quit or Enter. Enter returns ownership so
+// the caller can open a modal without competing terminal readers. Timed reads
+// keep resize notifications responsive.
+func readKeys(d *Display) key {
 	tty, err := os.OpenFile("/dev/tty", os.O_RDONLY, 0)
 	if err != nil {
-		return
+		return keyQuit
 	}
 	defer tty.Close()
 
 	restore, ok := rawModeTimed(tty, 1)
 	if !ok {
-		return
+		return keyQuit
 	}
 	defer restore()
 
@@ -224,6 +268,8 @@ func readKeys(d *Display) {
 	var pending []byte
 	for {
 		select {
+		case <-d.quit:
+			return keyQuit
 		case <-winch:
 			d.repaint()
 		default:
@@ -233,7 +279,7 @@ func readKeys(d *Display) {
 			continue
 		}
 		if err != nil {
-			return
+			return keyQuit
 		}
 		if n == 0 {
 			continue
@@ -243,7 +289,7 @@ func readKeys(d *Display) {
 		for _, k := range keys {
 			switch k {
 			case keyQuit:
-				return
+				return keyQuit
 			case keyUp:
 				d.Scroll(-1)
 			case keyDown:
@@ -262,11 +308,34 @@ func readKeys(d *Display) {
 				d.CycleFocus()
 			case keyView:
 				d.ToggleView()
+			case keyEnter:
+				return keyEnter
 			case keyLeft, keyRight:
 				d.ToggleFolder()
 			}
 		}
 	}
+}
+
+type scopeAction int
+
+const (
+	scopeRescan scopeAction = iota
+	scopeCreateMissing
+	scopeRecreate
+	scopeClose
+)
+
+func (d *Display) filesUnder(path string) []File {
+	files := make([]File, 0)
+	for _, f := range d.files {
+		rel, err := filepath.Rel(path, f.Path)
+		if err == nil && rel != ".." && !filepath.IsAbs(rel) &&
+			!strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			files = append(files, f)
+		}
+	}
+	return files
 }
 
 type key int
@@ -286,6 +355,7 @@ const (
 	keyView
 	keyLeft
 	keyRight
+	keyEnter
 )
 
 // decodeKeys consumes every complete key in buf and returns what is left: an
@@ -364,6 +434,8 @@ func decodeOne(buf []byte) (key, int) {
 
 func decodeByte(b byte) key {
 	switch b {
+	case '\r', '\n':
+		return keyEnter
 	case 'k':
 		return keyUp
 	case 'j':

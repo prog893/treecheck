@@ -21,6 +21,10 @@ pinned by the golden files described under Testing.
 | `screen.go` | the alternate-screen double buffer |
 | `keys.go`, `termios_*.go` | raw terminal input, per-platform ioctl names |
 | `review.go` | per-file evidence, the results loop, key decoding |
+| `actions.go` | details prompts and scoped rescan, create and recreate |
+| `modal.go`, `confirm.go` | prompts, and the pre-scan questions |
+| `tree.go` | the folder tree's tallies and rows |
+| `roots.go` | root resolution, deduplication and folding |
 | `pause.go` | the pause gate |
 
 ## What this tool promises
@@ -152,6 +156,12 @@ runs the suite on both ubuntu and macOS, and cross-builds every release target.
   not a sidecar and is never printed.
 - **Hidden entries are pruned, not filtered**, so the walk never descends into
   `.Trashes` and friends. The named root is never pruned, however it is named.
+- **An action must process exactly the files its button counts.** One list
+  (`filesFor`) feeds the count, the confirmation and the work. Recreating a
+  whole folder used to rewrite the sidecars of verified files too, which
+  replaces the evidence if one has rotted since the scan.
+- **A rescan never inherits `-f`, `-c` or `-n`.** After a `-c -f` run it
+  overwrote wrong sidecars with no confirmation.
 - **Enforce a rule once.** `--max-depth` was checked by the directory prune and
   again per file; either alone was correct, so a test could not tell when one
   of them rotted.

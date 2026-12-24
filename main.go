@@ -77,6 +77,7 @@ KEYS (on a terminal, unless --log):
   up, down, j, k  Scroll or select in the focused pane (PgUp, PgDn, g, G too)
   space           Show or hide the worker rows while scanning
   left, right     Collapse or expand a folder in tree view
+  enter           Details and actions for the selected row, once finished
   p               Pause or resume the hashing
   v               Toggle between tree and log views
   q               Stop and exit
@@ -575,7 +576,13 @@ func run(argv []string, stdout, stderr *os.File) int {
 		out("Hashing with %d parallel workers...\n", o.jobs)
 	}
 
-	verdicts := runWorkers(ctx, w.Files, o, disp, gate)
+	// Assigned only when there is a display: a nil *Display in the interface
+	// would not compare equal to nil.
+	var obs workObserver
+	if disp != nil {
+		obs = disp
+	}
+	verdicts := runWorkers(ctx, w.Files, o, obs, gate)
 
 	// Emitted in walk order, always, whether the destination is a terminal or
 	// a pipe. Results arrive in completion order; a reorder buffer holds the
@@ -655,10 +662,12 @@ func run(argv []string, stdout, stderr *os.File) int {
 			disp.Screen().Leave()
 			return rc
 		}
-		runResults(disp, results{
+		// An action can repair a file or find new damage, so the status is the
+		// one the results view ended on, not the one it opened with.
+		return runResults(disp, results{
 			counts: &counts, roots: rootNames, mode: mode, elapsed: elapsed, status: rc,
+			walkFailed: walkFailed, strict: o.strict, create: o.create,
 		})
-		return rc
 	}
 
 	switch rc {
@@ -677,16 +686,25 @@ func run(argv []string, stdout, stderr *os.File) int {
 	if tty && !o.noReview && !interrupted.Load() && (o.review || len(counts.Failures) > 0) {
 		runReviewStandalone(stdout, c, o.jobs, results{
 			counts: &counts, roots: rootNames, mode: mode, elapsed: elapsed, status: rc,
+			walkFailed: walkFailed, strict: o.strict, create: o.create,
 		})
 	}
 	return rc
+}
+
+// workObserver is told what each worker is doing. The live view is one; the
+// progress prompt of a scoped action is another.
+type workObserver interface {
+	Begin(worker int, path string, size int64)
+	Progress(worker int, done int64)
+	Finish(worker int, v Verdict)
 }
 
 // runWorkers dispatches the walk across goroutines. Every cross-goroutine fact
 // travels on a channel: there is no scratch directory, no per-record result
 // file and no event log, because workers share an address space. Nothing is
 // written to disk except the sidecars themselves.
-func runWorkers(ctx context.Context, files []File, o *options, disp *Display, gate *pauseGate) <-chan Verdict {
+func runWorkers(ctx context.Context, files []File, o *options, obs workObserver, gate *pauseGate) <-chan Verdict {
 	out := make(chan Verdict, o.jobs*4)
 	type job struct {
 		idx int
@@ -713,9 +731,9 @@ func runWorkers(ctx context.Context, files []File, o *options, disp *Display, ga
 					return
 				}
 				var prog progressFn
-				if disp != nil {
-					disp.Begin(worker, j.f.Path, j.f.Size)
-					prog = func(n int64) { disp.Progress(worker, n) }
+				if obs != nil {
+					obs.Begin(worker, j.f.Path, j.f.Size)
+					prog = func(n int64) { obs.Progress(worker, n) }
 				}
 				checking := j.f
 				if checking.CheckPath != "" {
@@ -725,8 +743,8 @@ func runWorkers(ctx context.Context, files []File, o *options, disp *Display, ga
 				v.Path = j.f.Path
 				v.CheckPath = j.f.CheckPath
 				v.Index = j.idx
-				if disp != nil {
-					disp.Finish(worker, v)
+				if obs != nil {
+					obs.Finish(worker, v)
 				}
 				out <- v
 			}

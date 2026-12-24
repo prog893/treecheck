@@ -44,6 +44,12 @@ type treeRow struct {
 	plus     bool
 }
 
+type directoryStats struct {
+	total, done, inflight        int
+	ok, mismatch, missing, ioerr int
+	matched                      int
+}
+
 // fileTree keeps one root node per display root. The mutex covers every
 // counter and every expansion flag, so rows sees one instant of state.
 type fileTree struct {
@@ -169,6 +175,50 @@ func (t *fileTree) toggle(path string) {
 	if n, ok := t.nodes[path]; ok {
 		n.expanded = !n.expanded
 	}
+}
+
+// expansion is the set of directory paths the reader has opened. A rebuild
+// after an action must restore it: a folder that was open before the action
+// closing underneath the reader hides the result of what they just did.
+func (t *fileTree) expansion() map[string]bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	m := make(map[string]bool, len(t.nodes))
+	for path, n := range t.nodes {
+		if !n.isFile && n.expanded {
+			m[path] = true
+		}
+	}
+	return m
+}
+
+func (t *fileTree) restoreExpansion(m map[string]bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for path, expanded := range m {
+		if n, ok := t.nodes[path]; ok && !n.isFile {
+			n.expanded = expanded
+		}
+	}
+}
+
+func (t *fileTree) stats(path string, match func(Outcome) bool) (directoryStats, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n, ok := t.nodes[path]
+	if !ok || n.isFile {
+		return directoryStats{}, false
+	}
+	s := directoryStats{
+		total: n.total, done: n.done, inflight: n.inflight,
+		ok: n.ok, mismatch: n.mismatch, missing: n.missing, ioerr: n.ioerr,
+	}
+	if match == nil {
+		s.matched = n.total
+	} else {
+		s.matched = t.matchedUnder(n, match, make(map[*treeNode]matchedCounts, len(t.nodes))).matched
+	}
+	return s, true
 }
 
 // finish records a verdict on the file and its ancestors. A verdict with an

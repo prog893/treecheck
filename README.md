@@ -64,7 +64,7 @@ A run in a terminal takes over the screen, shows the scan as it happens, and sta
 
 Each worker row shows progress within its file, so a 30 GiB original shows a moving bar rather than sitting still for minutes. The percentage, the estimate and the throughput are weighted by bytes, since "171 of 1949 files" on a tree mixing multi-gigabyte originals with kilobyte metadata can mean anything between one and ninety-nine percent of the work.
 
-When the scan finishes the screen keeps its shape. The outcome joins the header, the band lists the files that need attention, and the left pane shows the evidence for the selected one.
+When the scan finishes the screen keeps its shape. The outcome joins the header, and the band lists the files that need attention. `Enter` on a file or folder opens its details and the actions that apply to it.
 
 ### Keys
 
@@ -75,6 +75,9 @@ When the scan finishes the screen keeps its shape. The outcome joins the header,
 | `PgUp` `PgDn` | the same, by one screenful of that pane |
 | `g` `G` | jump to the ends |
 | `space` | show or hide the worker rows, while scanning |
+| `← →` | collapse or expand the selected folder, in the tree |
+| `v` | switch between the folder tree and the log |
+| `enter` | details and actions for the selected row, once finished |
 | `p` | pause or resume the hashing, while scanning |
 | `q` | stop and exit, at any point; Ctrl-C does the same |
 
@@ -82,9 +85,21 @@ The focused pane has a highlighted outline, and `▸` marks the row the keys poi
 
 Pause exists because a long verify saturates the device it is reading, which is a problem when that device is also the one an edit is playing back from. It takes effect part-way through a file. Paused time is left out of the estimate, and the throughput reading falls to zero while paused.
 
+### Actions
+
+`Enter` on a file, or on a folder for everything under it, offers three actions. Each button states how many files it applies to.
+
+| action | does |
+|---|---|
+| `Rescan` | verify the files again; never writes, whatever flags the run used |
+| `Create missing` | write a sidecar for files that have none or an empty one |
+| `Recreate` | replace sidecars that do not match their file, or do not hold a digest, after two confirmations |
+
+An action can be canceled part-way: files already processed keep their new result. A rescan covers the files the scan found, so files added since need a new run. The exit status reflects the results as they stand on leaving.
+
 ### Evidence for each file
 
-A mismatch on its own does not say whether the data decayed or somebody edited the file, and those call for opposite responses: restore from a backup, or record a new sidecar. The detail pane separates them by timestamp:
+A mismatch on its own does not say whether the data decayed or somebody edited the file, and those call for opposite responses: restore from a backup, or record a new sidecar. The file details separate them by timestamp:
 
 - **Contents changed and the file's mtime moved past its sidecar's.** The file was rewritten, which is what an edit, a re-encode or a restore looks like. If the change was intended, re-create the sidecar with `-c -f`.
 - **Contents changed and the mtime did not.** Nothing rewrote the file through the filesystem. That is what corruption looks like.
