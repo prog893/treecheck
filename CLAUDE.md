@@ -165,6 +165,11 @@ runs the suite on both ubuntu and macOS, and cross-builds every release target.
   recomputed: a second calculation disagreed with the list and hid the row.
 - **A rescan never inherits `-f`, `-c` or `-n`.** After a `-c -f` run it
   overwrote wrong sidecars with no confirmation.
+- **`filepath.Abs` does not name the directory a relative operand opens.** It
+  starts from `PWD` and cleans `..` as text, so inside a linked directory
+  `treecheck ..` verified the link's parent and reported it clean. Resolve
+  operands with `absoluteOperand`; the plan is checked against `os.Stat` of
+  the operand itself.
 - **Enforce a rule once.** `--max-depth` was checked by the directory prune and
   again per file; either alone was correct, so a test could not tell when one
   of them rotted.

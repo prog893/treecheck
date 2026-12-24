@@ -31,18 +31,10 @@ type rootSpec struct {
 func resolveRoots(given []string) []rootSpec {
 	out := make([]rootSpec, 0, len(given))
 	for _, g := range given {
-		abs, err := filepath.Abs(g)
+		clean, err := absoluteOperand(g)
 		if err != nil {
 			out = append(out, rootSpec{given: g, clean: g, resolved: g, walk: g, err: err})
 			continue
-		}
-		clean := filepath.Clean(abs)
-		// A dot operand may arrive spelled through PWD. Use the physical
-		// directory so a logical working directory is not read as a link root.
-		if g == "." {
-			if physical, perr := filepath.EvalSymlinks(clean); perr == nil {
-				clean = physical
-			}
 		}
 		li, lerr := os.Lstat(clean)
 		if lerr != nil {
@@ -73,6 +65,17 @@ func resolveRoots(given []string) []rootSpec {
 			out = append(out, spec)
 			continue
 		}
+		// The plan must lead to the directory the operand itself opens. A
+		// mistake above would otherwise verify some other tree and call it
+		// clean.
+		if typed, terr := os.Stat(g); terr != nil || !os.SameFile(typed, fi) {
+			if terr == nil {
+				terr = fmt.Errorf("it does not lead to %s", resolved)
+			}
+			out = append(out, rootSpec{given: g, clean: clean, resolved: resolved,
+				walk: resolved, err: terr})
+			continue
+		}
 		// Different spellings can name one directory on a case-insensitive
 		// volume. Compare the directories themselves, not their strings, so
 		// two jobs can never claim the same sidecar.
@@ -91,6 +94,44 @@ func resolveRoots(given []string) []rootSpec {
 		})
 	}
 	return out
+}
+
+// absoluteOperand spells an operand as an absolute path to the directory the
+// kernel would open for it.
+//
+// filepath.Abs does not: it starts from PWD, which can name the working
+// directory through a link, and it removes ".." as text. Inside a linked
+// directory that made ".." the parent of the link, so a scan of the parent
+// verified a different tree. Links before a ".." are followed first instead.
+// A final component that is itself a link is kept, for the caller to refuse.
+func absoluteOperand(g string) (string, error) {
+	full := g
+	if !filepath.IsAbs(g) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		if physical, err := filepath.EvalSymlinks(wd); err == nil {
+			wd = physical
+		}
+		full = wd + string(filepath.Separator) + g
+	}
+	dots := false
+	for _, c := range strings.Split(full, string(filepath.Separator)) {
+		dots = dots || c == ".."
+	}
+	if !dots {
+		return filepath.Clean(full), nil
+	}
+	dir, last := filepath.Split(strings.TrimRight(full, string(filepath.Separator)))
+	if last == ".." || last == "." {
+		return filepath.EvalSymlinks(full)
+	}
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, last), nil
 }
 
 // rootContains reports whether child lies inside parent, comparing whole path
@@ -164,4 +205,20 @@ func foldRoots(roots []rootSpec, exclude []string, maxDepth int, noDefaultExclud
 		}
 	}
 	return kept, dropped
+}
+
+// unreachedFolds returns the folded roots that no walk entered. A walk that
+// failed is left to its own diagnostic, which says more.
+func unreachedFolds(nested []rootSpec, walks []walkResult) []int {
+	var missed []int
+	for i, d := range nested {
+		reached := false
+		for _, w := range walks {
+			reached = reached || w.Err != nil || w.Entered[fileKey(d.info)]
+		}
+		if !reached {
+			missed = append(missed, i)
+		}
+	}
+	return missed
 }

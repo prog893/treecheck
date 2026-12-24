@@ -405,6 +405,14 @@ func run(argv []string, stdout, stderr *os.File) int {
 		}
 		walkWG.Wait()
 
+		// A fold hands a named root to another root's walk. If that walk did
+		// not enter it, whatever the reason, nothing in it was checked.
+		for _, i := range unreachedFolds(nested, walkRes) {
+			fail("nested root %s was not reached by the walk that covers it",
+				displayPath(nested[i].given))
+			return 1
+		}
+
 		failed := -1
 		for i := range walkRes {
 			if walkRes[i].Err != nil {

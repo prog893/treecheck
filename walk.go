@@ -34,6 +34,9 @@ type File struct {
 type walkResult struct {
 	Files    []File
 	Sidecars map[string]bool
+	// Entered holds the identity of every directory that was listed, so a
+	// root folded into this walk can be confirmed rather than assumed.
+	Entered map[string]bool
 	// Total counts every file the walk could have reached, so subtracting
 	// the number checked reports what was passed over and why.
 	Total int
@@ -54,6 +57,7 @@ type walkResult struct {
 func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, exclude []string, noDefaultExcludes bool, hashExt string) walkResult {
 	var res walkResult
 	res.Sidecars = make(map[string]bool)
+	res.Entered = make(map[string]bool)
 	rootClean := filepath.Clean(walkRoot)
 	displayClean := filepath.Clean(displayRoot)
 
@@ -100,6 +104,7 @@ func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, 
 			note(err)
 			return
 		}
+		res.Entered[dirKey] = true
 		sort.Slice(entries, func(i, j int) bool {
 			return entries[i].Name() < entries[j].Name()
 		})

@@ -147,3 +147,106 @@ func TestFoldRootsKeepsHighestParentOfChain(t *testing.T) {
 		}
 	}
 }
+
+// linkedCwd is a directory reached through a link, whose real parent holds a
+// corrupt file and whose lexical parent holds an intact one.
+func linkedCwd(t *testing.T) (logical, real string) {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	logical = filepath.Join(base, "logical")
+	real = filepath.Join(base, "real", "parent")
+	if err := os.MkdirAll(filepath.Join(real, "cwd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(logical, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(real, "cwd"), filepath.Join(logical, "link")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	for path, recorded := range map[string]string{
+		filepath.Join(logical, "decoy.bin"): sha256Hex("abc"),
+		filepath.Join(real, "damaged.bin"):  sha256Hex("old"),
+	} {
+		if err := os.WriteFile(path, []byte("abc"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path+hashExt, []byte(recorded), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return logical, real
+}
+
+// chdir enters dir and sets PWD to that spelling, as a shell does.
+func chdir(t *testing.T, dir string) {
+	t.Helper()
+	old, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PWD", dir)
+	t.Cleanup(func() { _ = os.Chdir(old) })
+}
+
+func TestParentOperandScansTheRealParent(t *testing.T) {
+	logical, real := linkedCwd(t)
+	link := filepath.Join(logical, "link")
+	chdir(t, link)
+	for _, operand := range []string{"..", "../", "../../parent", "./..", link + "/.."} {
+		roots := resolveRoots([]string{operand})
+		if len(roots) != 1 || roots[0].err != nil || roots[0].resolved != real {
+			t.Errorf("%q resolved to %+v, want %s", operand, roots, real)
+			continue
+		}
+		r := runCLI(t, operand)
+		if r.code != 1 || !strings.Contains(r.stdout, "damaged.bin") ||
+			strings.Contains(r.stdout, "decoy.bin") {
+			t.Errorf("%q: exit %d\n%s", operand, r.code, r.stdout)
+		}
+	}
+}
+
+func TestDotIsNotALinkRootInsideALinkedDirectory(t *testing.T) {
+	logical, real := linkedCwd(t)
+	chdir(t, filepath.Join(logical, "link"))
+	if roots := resolveRoots([]string{"."}); roots[0].err != nil ||
+		roots[0].resolved != filepath.Join(real, "cwd") {
+		t.Errorf("working directory resolved to %+v", roots)
+	}
+}
+
+func TestParentOperandStillRefusesALinkRoot(t *testing.T) {
+	logical, _ := linkedCwd(t)
+	chdir(t, filepath.Join(logical, "link"))
+	if roots := resolveRoots([]string{logical + "/../logical/link"}); roots[0].err == nil {
+		t.Errorf("a link root was accepted behind a parent component: %+v", roots)
+	}
+}
+
+func TestFoldedRootMustBeEntered(t *testing.T) {
+	base := t.TempDir()
+	child := filepath.Join(base, "child")
+	if err := os.MkdirAll(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, nested := foldRoots(resolveRoots([]string{base, child}), nil, 0, false)
+	if len(nested) != 1 {
+		t.Fatalf("child was not folded: %+v", nested)
+	}
+	walk := func(exclude ...string) []walkResult {
+		return []walkResult{walkTree(base, base, nil, 0, exclude, false, hashExt)}
+	}
+	if missed := unreachedFolds(nested, walk()); len(missed) != 0 {
+		t.Errorf("an entered child was reported as missed: %v", missed)
+	}
+	if missed := unreachedFolds(nested, walk("child")); len(missed) != 1 {
+		t.Errorf("a pruned child was not noticed: %v", missed)
+	}
+}
