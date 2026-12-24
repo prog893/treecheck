@@ -183,7 +183,13 @@ func TestFileDetailsShowCreatedAndModified(t *testing.T) {
 	}
 	lines := d.detailPane(0, 80, Failure{Path: path, Outcome: OutcomeMismatch})
 	joined := strings.Join(lines, "\n")
-	if !strings.Contains(joined, "created") || !strings.Contains(joined, "modified") {
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The platforms offer different second timestamps, each under its own name.
+	_, label := fileBirth(fi)
+	if !strings.Contains(joined, " "+padRight(label, 8)+"  2") || !strings.Contains(joined, " modified  2") {
 		t.Fatalf("dates are missing:\n%s", joined)
 	}
 	if strings.Contains(joined, "mode ") {

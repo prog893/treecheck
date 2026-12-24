@@ -9,10 +9,10 @@ import (
 )
 
 // Linux has no portable creation time in FileInfo. Ctim is the inode change
-// time, which is labelled as such rather than being passed off as a birth time.
+// time, labelled ctime rather than being passed off as a creation time.
 func fileBirth(fi os.FileInfo) (time.Time, string) {
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		return time.Unix(st.Ctim.Sec, st.Ctim.Nsec), "inode changed"
+		return time.Unix(st.Ctim.Sec, st.Ctim.Nsec), "ctime"
 	}
-	return time.Time{}, "inode changed"
+	return time.Time{}, "ctime"
 }
