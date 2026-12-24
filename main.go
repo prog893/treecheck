@@ -387,7 +387,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 		}
 		rootNames = make([]string, len(roots))
 		for i, r := range roots {
-			rootNames[i] = r.given
+			rootNames[i] = r.shown
 		}
 
 		// Roots are isolated, so they are walked in parallel. The merge is
@@ -399,7 +399,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 			walkWG.Add(1)
 			go func(i int) {
 				defer walkWG.Done()
-				walkRes[i] = walkTree(roots[i].given, roots[i].walk,
+				walkRes[i] = walkTree(roots[i].shown, roots[i].walk,
 					roots[i].info, o.maxDepth, o.exclude, o.noDefaultExcludes, hashExt)
 			}(i)
 		}

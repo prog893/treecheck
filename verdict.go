@@ -54,6 +54,10 @@ type Verdict struct {
 	// something is wrong.
 	Err                error
 	Recorded, Computed string
+
+	// What a file without a usable sidecar looked like, so a later action can
+	// tell whether it is still that file.
+	fileState, sideState diskState
 }
 
 // Render lays out the verdict line and any detail beneath it. Detail is

@@ -83,9 +83,7 @@ func (d *Display) filesFor(s actionScope, act scopeAction) []File {
 		switch {
 		case act == scopeCreateMissing && v.Outcome == OutcomeMissing && !unusable,
 			act == scopeRecreate && (v.Outcome == OutcomeMismatch || unusable):
-			if act == scopeRecreate {
-				f.Replaces = &v
-			}
+			f.Prior = &v
 			files = append(files, f)
 		}
 	}

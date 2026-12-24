@@ -10,13 +10,17 @@ import (
 
 // rootSpec is one command-line root after resolution.
 //
-// given is kept for verdict lines: it is the byte sequence the caller typed.
+// given is the byte sequence the caller typed. shown is what verdict lines are
+// built from: given, unless cleaning it as text would name another directory.
+// A shown path always opens the root it belongs to, so two roots can never
+// share one, and a verdict can be stored under the path it is printed with.
 // clean is the lexical absolute path. resolved is the path after following
 // links in every component, and is the identity used for deduplication and
 // containment. walk is the path handed to the walk; it always equals resolved
 // so that enumeration and the files opened by workers have one identity.
 type rootSpec struct {
 	given    string
+	shown    string
 	clean    string
 	resolved string
 	walk     string
@@ -89,8 +93,12 @@ func resolveRoots(given []string) []rootSpec {
 		if same {
 			continue
 		}
+		shown := g
+		if si, err := os.Stat(filepath.Clean(g)); err != nil || !os.SameFile(si, fi) {
+			shown = resolved
+		}
 		out = append(out, rootSpec{
-			given: g, clean: clean, resolved: resolved, walk: resolved, info: fi,
+			given: g, shown: shown, clean: clean, resolved: resolved, walk: resolved, info: fi,
 		})
 	}
 	return out

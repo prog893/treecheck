@@ -545,7 +545,7 @@ func TestRecreateLeavesWhatChangedSinceTheScan(t *testing.T) {
 	if c := d.res.counts; c.OK != 1 || c.Mismatch != 3 || c.Created != 0 {
 		t.Errorf("verdicts do not describe what is there now: %+v", c)
 	}
-	if v := d.verdicts[files[1].Path]; !contains(v.Detail, "was not replaced") {
+	if v := d.verdicts[files[1].Path]; !contains(v.Detail, "no sidecar was written") {
 		t.Errorf("nothing says why: %q", v.Detail)
 	}
 }
@@ -645,5 +645,48 @@ func TestLogScrollStopsAtTheOldestVerdict(t *testing.T) {
 		if d.selectedLogPath() == oldest {
 			t.Errorf("%s: the next step down did nothing", name)
 		}
+	}
+}
+
+func TestActionsSkipFilesThatChangedWithoutADigestToCompare(t *testing.T) {
+	junk := "not a digest"
+	big := strings.Repeat("x", maxSidecarBytes+1)
+	d, files := scannedFixture(t, []*string{&junk, &junk, &big, nil, nil})
+	s := actionScope{path: d.roots[0], files: files, folder: true}
+	recreate, create := d.filesFor(s, scopeRecreate), d.filesFor(s, scopeCreateMissing)
+	if len(create) != 2 {
+		t.Fatalf("create missing applies to %v", names(create))
+	}
+	for path, body := range map[string]string{
+		files[0].Path + hashExt: "different junk", // another unusable sidecar
+		files[1].Path:           "rewritten",      // the source changed
+		files[3].Path:           "successor",      // likewise, with no sidecar
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.processFiles(create, scopeCreateMissing)
+	if _, err := os.Stat(files[3].Path + hashExt); !os.IsNotExist(err) {
+		t.Errorf("a file that was never scanned got a sidecar: %v", err)
+	}
+	if got, err := readSidecar(files[4].Path + hashExt); err != nil || got != sha256Hex("abc") {
+		t.Errorf("unchanged file: sidecar = %q, %v", got, err)
+	}
+	// Offered again on the refreshed verdict, the same file goes through.
+	d.processFiles(d.filesFor(s, scopeCreateMissing), scopeCreateMissing)
+	if got, err := readSidecar(files[3].Path + hashExt); err != nil || got != sha256Hex("successor") {
+		t.Errorf("second attempt: sidecar = %q, %v", got, err)
+	}
+
+	d.processFiles(recreate, scopeRecreate)
+	for i, want := range []string{"different junk", junk} {
+		if got, _ := readSidecar(files[i].Path + hashExt); got != want {
+			t.Errorf("sidecar %d = %q, want it left as %q", i, got, want)
+		}
+	}
+	// The oversized sidecar did not change, so it is still replaced.
+	if got, err := readSidecar(files[2].Path + hashExt); err != nil || got != sha256Hex("abc") {
+		t.Errorf("unchanged oversized sidecar = %q, %v", got, err)
 	}
 }

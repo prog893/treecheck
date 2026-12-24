@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -248,5 +249,72 @@ func TestFoldedRootMustBeEntered(t *testing.T) {
 	}
 	if missed := unreachedFolds(nested, walk("child")); len(missed) != 1 {
 		t.Errorf("a pruned child was not noticed: %v", missed)
+	}
+}
+
+func TestRootsThatCleanToOneSpellingStayApart(t *testing.T) {
+	logical, real := linkedCwd(t)
+	if err := os.WriteFile(filepath.Join(real, "decoy.bin"), []byte("abc"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(real, "decoy.bin"+hashExt), []byte(sha256Hex("old")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Both clean to the same text, and hold a file of the same name: intact
+	// in one, corrupt in the other.
+	r := runCLI(t, logical, logical+"/link/..")
+	for _, want := range []string{
+		"ok       " + filepath.Join(logical, "decoy.bin") + "\n",
+		"MISMATCH " + filepath.Join(real, "decoy.bin") + "\n",
+	} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("output lacks %q:\n%s", want, r.stdout)
+		}
+	}
+	if r.code != 1 {
+		t.Errorf("exit %d, want 1", r.code)
+	}
+}
+
+func TestDeepTreeDoesNotExhaustDescriptors(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Siblings on both sides of the descent, so the walk has to come back.
+	dir := root
+	const levels = 120
+	for i := 0; i < levels; i++ {
+		for _, name := range []string{"a", "z"} {
+			if err := os.WriteFile(filepath.Join(dir, name+".bin"), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "y"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "y", "f.bin"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dir = filepath.Join(dir, "d")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var old syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &old); err != nil {
+		t.Fatal(err)
+	}
+	low := old
+	low.Cur = 80
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &low); err != nil {
+		t.Skipf("cannot lower the descriptor limit: %v", err)
+	}
+	res := walkTree(root, root, nil, 0, nil, false, hashExt)
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &old); err != nil {
+		t.Fatal(err)
+	}
+	if res.Err != nil || len(res.Files) != 3*levels {
+		t.Errorf("%d files, want %d: %v", len(res.Files), 3*levels, res.Err)
 	}
 }

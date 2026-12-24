@@ -25,10 +25,9 @@ type File struct {
 	// DestKey identifies the sidecar destination by the directory handle
 	// used during enumeration and the entry name, not by a later path lookup.
 	DestKey string
-	// Replaces is the verdict that made a file eligible to have its sidecar
-	// overwritten. Only the results view sets it: -f on the command line does
-	// not rest on an earlier reading.
-	Replaces *Verdict
+	// Prior is the verdict an action was offered on. Only the results view
+	// sets it: a run from the command line does not rest on an earlier reading.
+	Prior *Verdict
 }
 
 type walkResult struct {
@@ -136,8 +135,22 @@ func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, 
 					note(fmt.Errorf("directory changed: %s", p))
 					continue
 				}
+				// One handle per level would let a deep enough tree exhaust
+				// the process's descriptors. Past a fixed depth the parent is
+				// closed for the descent and reopened, by identity, after it.
+				release := depth >= maxHeldDirs
+				if release {
+					dir.Close()
+				}
 				visit(p, child, depth+1)
 				child.Close()
+				if release {
+					if dir, err = reopenDir(dirPath, dfi); err != nil {
+						note(err)
+						return
+					}
+					defer dir.Close()
+				}
 				continue
 			}
 			if !e.Type().IsRegular() {
@@ -176,6 +189,22 @@ func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, 
 	// against each other and both engines stay in step.
 	sort.Slice(res.Files, func(i, j int) bool { return res.Files[i].Path < res.Files[j].Path })
 	return res
+}
+
+// maxHeldDirs is how many levels of one walk keep their handle open.
+const maxHeldDirs = 32
+
+// reopenDir opens a directory again and requires it to be the same one.
+func reopenDir(path string, was os.FileInfo) (*os.File, error) {
+	dir, err := openNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := dir.Stat(); err != nil || !os.SameFile(fi, was) {
+		dir.Close()
+		return nil, fmt.Errorf("directory changed: %s", path)
+	}
+	return dir, nil
 }
 
 // statSize is used by the checker when the walk could not stat an entry.

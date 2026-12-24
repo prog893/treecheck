@@ -166,6 +166,14 @@ type checkOpts struct {
 // count. It is pure with respect to the display: nothing here writes to the
 // terminal, which is what lets the same function serve a pipe and a live view.
 func checkFile(ctx context.Context, f File, opts checkOpts, buf []byte, prog progressFn, gate *pauseGate) Verdict {
+	v := checkPath(ctx, f, opts, buf, prog, gate)
+	if v.Outcome == OutcomeMissing {
+		v.fileState, v.sideState = stateOf(f.Path), stateOf(f.Path+hashExt)
+	}
+	return v
+}
+
+func checkPath(ctx context.Context, f File, opts checkOpts, buf []byte, prog progressFn, gate *pauseGate) Verdict {
 	v := Verdict{Path: f.Path, Size: f.Size}
 	sidecar := f.Path + hashExt
 
@@ -219,14 +227,32 @@ func checkFile(ctx context.Context, f File, opts checkOpts, buf []byte, prog pro
 	return v
 }
 
-// stillReplaceable reports whether the file and sidecar are still the ones the
-// verdict described. A confirmation covers what was on screen: a sidecar that
-// was corrected since, or a file that was restored, is not what was agreed to.
-func stillReplaceable(was *Verdict, sidecar, current string) bool {
-	body, err := readSidecar(sidecar)
-	if was.Recorded == "" {
-		return errors.Is(err, errSidecarTooBig) || err == nil && body != "" && !isSHA256(body)
+// diskState is enough to notice that a file was rewritten. It leaves out the
+// inode, which some network and FUSE volumes hand out afresh.
+type diskState struct {
+	exists bool
+	size   int64
+	mod    int64
+}
+
+func stateOf(path string) diskState {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return diskState{}
 	}
+	return diskState{exists: true, size: fi.Size(), mod: fi.ModTime().UnixNano()}
+}
+
+// stillApplies reports whether the file and sidecar are still the ones the
+// verdict described. An action covers what was on screen: a sidecar corrected
+// since, or a file replaced since, is not what was agreed to. A mismatch is
+// compared by digest. A file without a usable sidecar was never hashed, so
+// there is only its state on disk to go by.
+func stillApplies(was *Verdict, path, sidecar, current string) bool {
+	if was.Outcome == OutcomeMissing {
+		return stateOf(path) == was.fileState && stateOf(sidecar) == was.sideState
+	}
+	body, err := readSidecar(sidecar)
 	return err == nil && strings.EqualFold(body, was.Recorded) && strings.EqualFold(current, was.Computed)
 }
 
@@ -370,12 +396,12 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 			}
 		}
 	}
-	if f.Replaces != nil && !stillReplaceable(f.Replaces, sidecar, current) {
+	if f.Prior != nil && !stillApplies(f.Prior, f.Path, sidecar, current) {
 		// Report what is there now instead. This reads the file a second time,
 		// on a path that is only taken when something else changed it.
 		now := checkFile(ctx, f, checkOpts{}, buf, prog, gate)
 		if now.Token != "" && now.Outcome != OutcomeOK {
-			now.Detail = append(now.Detail, "changed since the scan, so the sidecar was not replaced")
+			now.Detail = append(now.Detail, "changed since the scan, so no sidecar was written")
 		}
 		return now
 	}
@@ -417,9 +443,9 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 		v.Token, v.Outcome = TokenIOError, OutcomeIOError
 		v.Detail = []string{"sidecar could not be written"}
 		v.Err = err
-		if f.Replaces != nil {
+		if f.Prior != nil {
 			// The digest being replaced may exist nowhere else by now.
-			v.Recorded, v.Computed = f.Replaces.Recorded, current
+			v.Recorded, v.Computed = f.Prior.Recorded, current
 		}
 		return v
 	}
