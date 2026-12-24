@@ -276,45 +276,68 @@ func TestRootsThatCleanToOneSpellingStayApart(t *testing.T) {
 	}
 }
 
-func TestDeepTreeDoesNotExhaustDescriptors(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Siblings on both sides of the descent, so the walk has to come back.
+// deepTree has siblings on both sides of each descent, so a walk has to come
+// back to every level. It holds three files per level.
+func deepTree(t *testing.T, root string, levels int) {
+	t.Helper()
 	dir := root
-	const levels = 120
 	for i := 0; i < levels; i++ {
-		for _, name := range []string{"a", "z"} {
-			if err := os.WriteFile(filepath.Join(dir, name+".bin"), []byte("x"), 0o644); err != nil {
-				t.Fatal(err)
-			}
+		if err := os.MkdirAll(filepath.Join(dir, "d"), 0o755); err != nil {
+			t.Fatal(err)
 		}
 		if err := os.MkdirAll(filepath.Join(dir, "y"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "y", "f.bin"), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
+		for _, name := range []string{"a.bin", "z.bin", filepath.Join("y", "f.bin")} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 		dir = filepath.Join(dir, "d")
-		if err := os.Mkdir(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
 	}
+}
+
+func withDescriptorLimit(t *testing.T, limit uint64, f func()) {
+	t.Helper()
 	var old syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &old); err != nil {
 		t.Fatal(err)
 	}
 	low := old
-	low.Cur = 80
+	low.Cur = limit
 	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &low); err != nil {
 		t.Skipf("cannot lower the descriptor limit: %v", err)
 	}
-	res := walkTree(root, root, nil, 0, nil, false, hashExt)
+	f()
 	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &old); err != nil {
 		t.Fatal(err)
 	}
-	if res.Err != nil || len(res.Files) != 3*levels {
-		t.Errorf("%d files, want %d: %v", len(res.Files), 3*levels, res.Err)
+}
+
+func TestDeepTreesDoNotExhaustDescriptors(t *testing.T) {
+	const levels = 100
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
+	var given []string
+	for i := 0; i < 12; i++ {
+		root := filepath.Join(base, "root"+itoa(i))
+		deepTree(t, root, levels)
+		given = append(given, root)
+	}
+	roots := resolveRoots(given)
+	check := func(limit uint64, roots []rootSpec) {
+		t.Helper()
+		var res []walkResult
+		withDescriptorLimit(t, limit, func() { res = walkRoots(roots, &options{}) })
+		for i, r := range res {
+			if r.Err != nil || len(r.Files) != 3*levels {
+				t.Errorf("limit %d, root %d: %d files, want %d: %v", limit, i, len(r.Files), 3*levels, r.Err)
+			}
+		}
+	}
+	const perWalk = 2 * (maxHeldDirs + 2)
+	check(perWalk+30, roots[:1])
+	check(maxWalks*perWalk+30, roots)
 }

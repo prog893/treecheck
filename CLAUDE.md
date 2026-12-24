@@ -170,6 +170,13 @@ runs the suite on both ubuntu and macOS, and cross-builds every release target.
   `treecheck ..` verified the link's parent and reported it clean. Resolve
   operands with `absoluteOperand`; the plan is checked against `os.Stat` of
   the operand itself.
+- **Verdicts are stored by the path they are printed with**, so that path must
+  be unique and must open the file it names. Two roots that cleaned to one
+  spelling let an intact file hide a corrupt one after an action.
+- **A directory that has been listed costs two descriptors on Darwin**, and
+  walks run in parallel. `maxHeldDirs` and `maxWalks` together bound them.
+- **A small write can stop part-way** at a quota or a file-size limit.
+  `writeDigest` never truncates first, and puts the old bytes back.
 - **Enforce a rule once.** `--max-depth` was checked by the directory prune and
   again per file; either alone was correct, so a test could not tell when one
   of them rotted.

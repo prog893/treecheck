@@ -572,32 +572,45 @@ func TestFailedRecreateKeepsTheOldDigest(t *testing.T) {
 	}
 }
 
+// fakeSidecar fails its first write after accepting some bytes of it.
 type fakeSidecar struct {
 	body     []byte
+	accepts  int
 	writeErr error
 }
 
 func (f *fakeSidecar) WriteAt(p []byte, off int64) (int, error) {
-	if f.writeErr != nil {
-		return 0, f.writeErr
+	err := f.writeErr
+	if err != nil {
+		p, f.writeErr = p[:f.accepts], nil
 	}
 	if need := int(off) + len(p); need > len(f.body) {
 		f.body = append(f.body, make([]byte, need-len(f.body))...)
 	}
-	return copy(f.body[off:], p), nil
+	return copy(f.body[off:], p), err
 }
 
 func (f *fakeSidecar) Truncate(n int64) error { f.body = f.body[:n]; return nil }
 
-func TestWriteDigestNeverEmptiesTheSidecarFirst(t *testing.T) {
-	old := strings.Repeat("previous contents ", 10)
-	f := &fakeSidecar{body: []byte(old), writeErr: errors.New("no space")}
-	if err := writeDigest(f, sha256Hex("abc")); err == nil || string(f.body) != old {
-		t.Errorf("failed write left %q, %v", f.body, err)
-	}
-	f.writeErr = nil
-	if err := writeDigest(f, sha256Hex("abc")); err != nil || string(f.body) != sha256Hex("abc")+"\n" {
-		t.Errorf("sidecar = %q, %v", f.body, err)
+func TestFailedWriteLeavesTheOldSidecar(t *testing.T) {
+	digest := sha256Hex("abc")
+	for name, old := range map[string]string{
+		"digest": sha256Hex("old") + "\n", "long": strings.Repeat("previous ", 20), "short": "junk", "empty": "",
+	} {
+		head := []byte(old)
+		if len(head) > digestLine {
+			head = head[:digestLine]
+		}
+		for _, accepts := range []int{0, 2, 32, 64} {
+			f := &fakeSidecar{body: []byte(old), accepts: accepts, writeErr: errors.New("no space")}
+			if err := writeDigest(f, head, int64(len(old)), digest); err == nil || string(f.body) != old {
+				t.Errorf("%s, %d bytes accepted: left %q, %v", name, accepts, f.body, err)
+			}
+		}
+		f := &fakeSidecar{body: []byte(old)}
+		if err := writeDigest(f, head, int64(len(old)), digest); err != nil || string(f.body) != digest+"\n" {
+			t.Errorf("%s: sidecar = %q, %v", name, f.body, err)
+		}
 	}
 }
 
@@ -688,5 +701,45 @@ func TestActionsSkipFilesThatChangedWithoutADigestToCompare(t *testing.T) {
 	// The oversized sidecar did not change, so it is still replaced.
 	if got, err := readSidecar(files[2].Path + hashExt); err != nil || got != sha256Hex("abc") {
 		t.Errorf("unchanged oversized sidecar = %q, %v", got, err)
+	}
+}
+
+func TestRescanDoesNotFollowAFileThatBecameALink(t *testing.T) {
+	wrong, good := sha256Hex("old"), sha256Hex("abc")
+	d, files := scannedFixture(t, []*string{&wrong})
+	// A healthy pair elsewhere, linked into place of the damaged one.
+	elsewhere := filepath.Join(t.TempDir(), "healthy.bin")
+	for path, body := range map[string]string{elsewhere: "abc", elsewhere + hashExt: good} {
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, suffix := range []string{"", hashExt} {
+		if err := os.Remove(files[0].Path + suffix); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(elsewhere+suffix, files[0].Path+suffix); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	d.processFiles(files, scopeRescan)
+	if d.res.counts.OK != 0 || d.res.status != 1 {
+		t.Errorf("a link to another file was reported clean: %+v, status %d", d.res.counts, d.res.status)
+	}
+}
+
+func TestDigestPresentInTheRecordedStateIsNotOverwritten(t *testing.T) {
+	junk, valid := "not a digest", sha256Hex("other")
+	d, files := scannedFixture(t, []*string{&junk})
+	agreed := d.filesFor(actionScope{path: files[0].Path, files: files}, scopeRecreate)
+	// The digest landed after the scan read the sidecar and before it recorded
+	// the sidecar's state, so the state alone matches.
+	if err := os.WriteFile(files[0].Path+hashExt, []byte(valid), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	agreed[0].Prior.sideState = stateOf(files[0].Path + hashExt)
+	d.processFiles(agreed, scopeRecreate)
+	if got, err := readSidecar(files[0].Path + hashExt); err != nil || got != valid {
+		t.Errorf("valid digest was overwritten: %q, %v", got, err)
 	}
 }

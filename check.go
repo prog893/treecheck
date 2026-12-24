@@ -90,7 +90,10 @@ func hashFile(ctx context.Context, path string, buf []byte, prog progressFn, gat
 	// Opened without blocking and typed through the handle. A path that was a
 	// file during the walk can be a FIFO by now, and a plain open of one waits
 	// for a writer where no cancellation can reach it.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	//
+	// Links are refused for the same reason the walk skips them. A file that
+	// has become a link would otherwise be verified somewhere else.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return "", err
 	}
@@ -250,21 +253,53 @@ func stateOf(path string) diskState {
 // there is only its state on disk to go by.
 func stillApplies(was *Verdict, path, sidecar, current string) bool {
 	if was.Outcome == OutcomeMissing {
+		// Read again as well: a digest that arrived while the scan was looking
+		// is part of the recorded state, and is still not to be overwritten.
+		if body, err := readSidecar(sidecar); err == nil && isSHA256(body) {
+			return false
+		}
 		return stateOf(path) == was.fileState && stateOf(sidecar) == was.sideState
 	}
 	body, err := readSidecar(sidecar)
 	return err == nil && strings.EqualFold(body, was.Recorded) && strings.EqualFold(current, was.Computed)
 }
 
-// writeDigest replaces a sidecar's contents, writing before truncating. The
-// other order empties the file first, so a write that then failed destroyed
-// the old digest without recording a new one.
-func writeDigest(f interface {
+// digestLine is the length of a sidecar as this tool writes it.
+const digestLine = 65
+
+// sidecarFile is the part of an open sidecar that writeDigest needs.
+type sidecarFile interface {
 	io.WriterAt
 	Truncate(size int64) error
-}, digest string) error {
+}
+
+// sidecarHead reads the bytes of a sidecar that a new digest will cover.
+func sidecarHead(path string) []byte {
+	f, err := openSidecarForRead(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	head, err := io.ReadAll(io.LimitReader(f, digestLine))
+	if err != nil {
+		return nil
+	}
+	return head
+}
+
+// writeDigest replaces a sidecar's contents, given its first bytes and its
+// size. It writes before truncating: the other order empties the file first,
+// so a write that then failed destroyed the old digest without recording a new
+// one. A write can also stop part-way, at a quota or a size limit. The old
+// bytes are put back then, which needs no more room than the file already had.
+func writeDigest(f sidecarFile, head []byte, size int64, digest string) error {
 	line := []byte(digest + "\n")
-	if _, err := f.WriteAt(line, 0); err != nil {
+	if n, err := f.WriteAt(line, 0); err != nil {
+		if n > 0 {
+			if _, rerr := f.WriteAt(head, 0); rerr == nil {
+				_ = f.Truncate(size)
+			}
+		}
 		return err
 	}
 	return f.Truncate(int64(len(line)))
@@ -419,6 +454,7 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 		v.Err = err
 		return v
 	}
+	head := sidecarHead(sidecar)
 	sf, err := openSidecarForWrite(sidecar)
 	if err == nil {
 		// Validate the opened entry before truncating it: the pathname
@@ -430,7 +466,7 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 				err = serr
 			}
 		} else {
-			err = writeDigest(sf, current)
+			err = writeDigest(sf, head, of.Size(), current)
 		}
 	}
 	if sf != nil {
@@ -443,9 +479,10 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 		v.Token, v.Outcome = TokenIOError, OutcomeIOError
 		v.Detail = []string{"sidecar could not be written"}
 		v.Err = err
-		if f.Prior != nil {
-			// The digest being replaced may exist nowhere else by now.
-			v.Recorded, v.Computed = f.Prior.Recorded, current
+		if f.Prior != nil && f.Prior.Recorded != "" {
+			// It may exist nowhere else by now. Not reported as what the
+			// sidecar holds, which is unknown after a failed write.
+			v.Detail = append(v.Detail, "previous  "+f.Prior.Recorded)
 		}
 		return v
 	}

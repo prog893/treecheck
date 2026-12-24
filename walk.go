@@ -191,8 +191,9 @@ func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, 
 	return res
 }
 
-// maxHeldDirs is how many levels of one walk keep their handle open.
-const maxHeldDirs = 32
+// maxHeldDirs is how many levels of one walk keep their handle open. On Darwin
+// a directory that has been listed costs two descriptors until it is closed.
+const maxHeldDirs = 16
 
 // reopenDir opens a directory again and requires it to be the same one.
 func reopenDir(path string, was os.FileInfo) (*os.File, error) {

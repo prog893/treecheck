@@ -393,17 +393,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 		// Roots are isolated, so they are walked in parallel. The merge is
 		// sorted globally before indices are assigned, or the reorder buffer
 		// and the byte-order contract would no longer agree.
-		walkRes = make([]walkResult, len(roots))
-		var walkWG sync.WaitGroup
-		for i := range roots {
-			walkWG.Add(1)
-			go func(i int) {
-				defer walkWG.Done()
-				walkRes[i] = walkTree(roots[i].shown, roots[i].walk,
-					roots[i].info, o.maxDepth, o.exclude, o.noDefaultExcludes, hashExt)
-			}(i)
-		}
-		walkWG.Wait()
+		walkRes = walkRoots(roots, o)
 
 		// A fold hands a named root to another root's walk. If that walk did
 		// not enter it, whatever the reason, nothing in it was checked.
@@ -684,6 +674,29 @@ func run(argv []string, stdout, stderr *os.File) int {
 		})
 	}
 	return rc
+}
+
+// maxWalks bounds how many roots are walked at once. Each walk holds up to
+// maxHeldDirs handles, so without a bound here many deep roots together could
+// still exhaust the process's descriptors.
+const maxWalks = 4
+
+func walkRoots(roots []rootSpec, o *options) []walkResult {
+	res := make([]walkResult, len(roots))
+	slots := make(chan struct{}, maxWalks)
+	var wg sync.WaitGroup
+	for i := range roots {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			res[i] = walkTree(roots[i].shown, roots[i].walk,
+				roots[i].info, o.maxDepth, o.exclude, o.noDefaultExcludes, hashExt)
+		}(i)
+	}
+	wg.Wait()
+	return res
 }
 
 // workObserver is told what each worker is doing. The live view is one; the
