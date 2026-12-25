@@ -273,36 +273,55 @@ type sidecarFile interface {
 	Truncate(size int64) error
 }
 
-// sidecarHead reads the bytes of a sidecar that a new digest will cover.
-func sidecarHead(path string) []byte {
+// sidecarHead reads the bytes of a sidecar that a new digest will cover. An
+// absent sidecar has none. One that is there but cannot be read is an error:
+// overwriting it would destroy contents nobody could put back.
+func sidecarHead(path string) ([]byte, error) {
 	f, err := openSidecarForRead(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer f.Close()
-	head, err := io.ReadAll(io.LimitReader(f, digestLine))
-	if err != nil {
-		return nil
-	}
-	return head
+	return io.ReadAll(io.LimitReader(f, digestLine))
 }
 
 // writeDigest replaces a sidecar's contents, given its first bytes and its
 // size. It writes before truncating: the other order empties the file first,
 // so a write that then failed destroyed the old digest without recording a new
-// one. A write can also stop part-way, at a quota or a size limit. The old
-// bytes are put back then, which needs no more room than the file already had.
+// one. Either step can fail with the new bytes partly in place, at a quota or
+// a size limit. The old bytes are put back then, which needs no more room than
+// the file already had.
 func writeDigest(f sidecarFile, head []byte, size int64, digest string) error {
 	line := []byte(digest + "\n")
-	if n, err := f.WriteAt(line, 0); err != nil {
-		if n > 0 {
-			if _, rerr := f.WriteAt(head, 0); rerr == nil {
-				_ = f.Truncate(size)
-			}
-		}
+	n, err := f.WriteAt(line, 0)
+	if err == nil {
+		err = f.Truncate(int64(len(line)))
+	}
+	if err == nil || n == 0 {
 		return err
 	}
-	return f.Truncate(int64(len(line)))
+	_, rerr := f.WriteAt(head, 0)
+	if rerr == nil && size < int64(len(line)) {
+		rerr = f.Truncate(size)
+	}
+	if rerr != nil {
+		return fmt.Errorf("%w; the old contents could not be put back: %v", err, rerr)
+	}
+	return err
+}
+
+// previousDigest is the detail line that keeps a replaced digest in view when
+// replacing it went wrong. It may exist nowhere else by then.
+const previousDigest = "previous  "
+
+func withPrevious(v Verdict, head []byte) Verdict {
+	if old := strings.TrimSpace(string(head)); isSHA256(old) {
+		v.Detail = append(v.Detail, previousDigest+old)
+	}
+	return v
 }
 
 func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf []byte, prog progressFn, v Verdict, gate *pauseGate) Verdict {
@@ -454,7 +473,13 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 		v.Err = err
 		return v
 	}
-	head := sidecarHead(sidecar)
+	head, err := sidecarHead(sidecar)
+	if err != nil {
+		v.Token, v.Outcome = TokenIOError, OutcomeIOError
+		v.Detail = []string{"sidecar could not be read, so it was not replaced"}
+		v.Err = err
+		return v
+	}
 	sf, err := openSidecarForWrite(sidecar)
 	if err == nil {
 		// Validate the opened entry before truncating it: the pathname
@@ -479,12 +504,7 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 		v.Token, v.Outcome = TokenIOError, OutcomeIOError
 		v.Detail = []string{"sidecar could not be written"}
 		v.Err = err
-		if f.Prior != nil && f.Prior.Recorded != "" {
-			// It may exist nowhere else by now. Not reported as what the
-			// sidecar holds, which is unknown after a failed write.
-			v.Detail = append(v.Detail, "previous  "+f.Prior.Recorded)
-		}
-		return v
+		return withPrevious(v, head)
 	}
 	v.Created = true
 
@@ -502,17 +522,22 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 		v.Detail = []string{"not read back"}
 		return v
 	}
+	return confirmSidecar(v, sidecar, current, head)
+}
+
+// confirmSidecar reads a sidecar that was just written and settles the verdict.
+func confirmSidecar(v Verdict, sidecar, current string, head []byte) Verdict {
 	back, err := readSidecar(sidecar)
 	if err != nil {
 		v.Token, v.Outcome = TokenIOError, OutcomeIOError
 		v.Detail = []string{"sidecar written but could not be read back"}
 		v.Err = err
-		return v
+		return withPrevious(v, head)
 	}
 	if !isSHA256(back) {
 		v.Token, v.Outcome = TokenIOError, OutcomeIOError
 		v.Detail = []string{"sidecar read back as something other than a digest"}
-		return v
+		return withPrevious(v, head)
 	}
 	if !strings.EqualFold(back, current) {
 		v.Token, v.Outcome = TokenMismatch, OutcomeMismatch
@@ -521,7 +546,7 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 			fmt.Sprintf("expected             %s", current),
 		}
 		v.Recorded, v.Computed = back, current
-		return v
+		return withPrevious(v, head)
 	}
 	v.Token, v.Outcome = TokenCreated, OutcomeOK
 	return v

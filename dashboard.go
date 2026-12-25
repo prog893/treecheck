@@ -954,6 +954,11 @@ func (d *Display) detailPane(h, w int, f Failure) []string {
 		add("recorded  %s", f.Recorded)
 		add("computed  %s", d.c.red(f.Computed))
 	}
+	for _, l := range f.Detail {
+		if strings.HasPrefix(l, previousDigest) {
+			add("%s", l)
+		}
+	}
 	if len(fo.assessment) > 0 {
 		out = append(out, "")
 		for i, a := range fo.assessment {

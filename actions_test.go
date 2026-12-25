@@ -572,17 +572,25 @@ func TestFailedRecreateKeepsTheOldDigest(t *testing.T) {
 	}
 }
 
-// fakeSidecar fails its first write after accepting some bytes of it.
+// fakeSidecar fails its first write after accepting some bytes of it, or its
+// first truncation.
 type fakeSidecar struct {
 	body     []byte
 	accepts  int
 	writeErr error
+	truncErr error
+	stuck    bool // every write after the first fails too
 }
 
 func (f *fakeSidecar) WriteAt(p []byte, off int64) (int, error) {
 	err := f.writeErr
 	if err != nil {
-		p, f.writeErr = p[:f.accepts], nil
+		p = p[:f.accepts]
+		if f.stuck {
+			f.accepts = 0
+		} else {
+			f.writeErr = nil
+		}
 	}
 	if need := int(off) + len(p); need > len(f.body) {
 		f.body = append(f.body, make([]byte, need-len(f.body))...)
@@ -590,10 +598,17 @@ func (f *fakeSidecar) WriteAt(p []byte, off int64) (int, error) {
 	return copy(f.body[off:], p), err
 }
 
-func (f *fakeSidecar) Truncate(n int64) error { f.body = f.body[:n]; return nil }
+func (f *fakeSidecar) Truncate(n int64) error {
+	if err := f.truncErr; err != nil {
+		f.truncErr = nil
+		return err
+	}
+	f.body = f.body[:n]
+	return nil
+}
 
 func TestFailedWriteLeavesTheOldSidecar(t *testing.T) {
-	digest := sha256Hex("abc")
+	digest, noSpace := sha256Hex("abc"), errors.New("no space")
 	for name, old := range map[string]string{
 		"digest": sha256Hex("old") + "\n", "long": strings.Repeat("previous ", 20), "short": "junk", "empty": "",
 	} {
@@ -601,16 +616,69 @@ func TestFailedWriteLeavesTheOldSidecar(t *testing.T) {
 		if len(head) > digestLine {
 			head = head[:digestLine]
 		}
+		failures := map[string]*fakeSidecar{"truncate": {truncErr: noSpace}}
 		for _, accepts := range []int{0, 2, 32, 64} {
-			f := &fakeSidecar{body: []byte(old), accepts: accepts, writeErr: errors.New("no space")}
-			if err := writeDigest(f, head, int64(len(old)), digest); err == nil || string(f.body) != old {
-				t.Errorf("%s, %d bytes accepted: left %q, %v", name, accepts, f.body, err)
+			failures["write "+itoa(accepts)] = &fakeSidecar{accepts: accepts, writeErr: noSpace}
+		}
+		for what, f := range failures {
+			f.body = []byte(old)
+			if err := writeDigest(f, head, int64(len(old)), digest); !errors.Is(err, noSpace) || string(f.body) != old {
+				t.Errorf("%s, %s failed: left %q, %v", name, what, f.body, err)
 			}
 		}
 		f := &fakeSidecar{body: []byte(old)}
 		if err := writeDigest(f, head, int64(len(old)), digest); err != nil || string(f.body) != digest+"\n" {
 			t.Errorf("%s: sidecar = %q, %v", name, f.body, err)
 		}
+	}
+	f := &fakeSidecar{body: []byte("junk"), accepts: 2, writeErr: noSpace, stuck: true}
+	if err := writeDigest(f, []byte("junk"), 4, digest); err == nil ||
+		!strings.Contains(err.Error(), "could not be put back") {
+		t.Errorf("a failed restore went unreported: %v", err)
+	}
+}
+
+func TestFailedReadBackKeepsTheOldDigest(t *testing.T) {
+	old, now := sha256Hex("old"), sha256Hex("abc")
+	side := filepath.Join(t.TempDir(), "f.bin"+hashExt)
+	for name, body := range map[string]string{"gone": "", "junk": "not a digest", "other": sha256Hex("other")} {
+		if body != "" {
+			if err := os.WriteFile(side, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		v := confirmSidecar(Verdict{Path: "f.bin"}, side, now, []byte(old+"\n"))
+		if v.Outcome == OutcomeOK || !contains(v.Detail, old) {
+			t.Errorf("%s: %+v", name, v)
+		}
+		d, _ := actionFixture(t)
+		if pane := d.detailPane(0, 80, Failure{Path: "f.bin", Outcome: v.Outcome, Detail: v.Detail,
+			Recorded: v.Recorded, Computed: v.Computed}); !contains(pane, old) {
+			t.Errorf("%s: details do not show the old digest: %q", name, pane)
+		}
+		_ = os.Remove(side)
+	}
+}
+
+func TestForceDoesNotReplaceASidecarItCannotRead(t *testing.T) {
+	old := sha256Hex("old")
+	d, files := scannedFixture(t, []*string{&old})
+	side := files[0].Path + hashExt
+	if err := os.Chmod(side, 0o200); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := os.Open(side); err == nil {
+		f.Close()
+		t.Skip("permissions are not enforced for this user")
+	}
+	if r := runCLI(t, "-c", "-f", "-n", d.roots[0]); r.code != 1 {
+		t.Errorf("exit %d, want 1\n%s", r.code, r.stdout)
+	}
+	if err := os.Chmod(side, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readSidecar(side); err != nil || got != old {
+		t.Errorf("unreadable sidecar was replaced: %q, %v", got, err)
 	}
 }
 

@@ -132,8 +132,7 @@ func assess(f Failure, fo forensics) []string {
 			if f.Err != nil {
 				lines = append(lines, displayPath(f.Err.Error()))
 			}
-			lines = append(lines, "a problem with the sidecar, not a reading of the file")
-			return append(lines, f.Detail[1:]...)
+			return append(lines, "a problem with the sidecar, not a reading of the file")
 		}
 		if fo.fileErr != nil {
 			return []string{"the file could not be examined: " + displayPath(fo.fileErr.Error())}
