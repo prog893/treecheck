@@ -337,7 +337,7 @@ func TestDeepTreesDoNotExhaustDescriptors(t *testing.T) {
 			}
 		}
 	}
-	const perWalk = 2 * (maxHeldDirs + 2)
+	const perWalk = maxHeldDirs + 5
 	check(perWalk+30, roots[:1])
 	check(maxWalks*perWalk+30, roots)
 }

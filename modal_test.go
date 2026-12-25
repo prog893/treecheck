@@ -240,3 +240,20 @@ func TestFoldLinesFollowTheTerminalHeight(t *testing.T) {
 		}
 	}
 }
+
+func TestShortPromptShowsTheSelectedButton(t *testing.T) {
+	buttons := []string{"No", "Yes, recreate"}
+	for rows := 1; rows <= 8; rows++ {
+		for _, cols := range []int{24, 28, 80} {
+			for sel, label := range buttons {
+				frame := modalRows(rows, cols, nil, "confirm", []string{"scope: x", "Sure?"}, buttons, sel)
+				if len(frame) != rows {
+					t.Fatalf("%dx%d: %d rows", rows, cols, len(frame))
+				}
+				if !strings.Contains(strings.Join(frame, "\n"), cursorMark+"[ "+label+" ]") {
+					t.Errorf("%dx%d: %q is selected but not shown:\n%s", rows, cols, label, strings.Join(frame, "\n"))
+				}
+			}
+		}
+	}
+}

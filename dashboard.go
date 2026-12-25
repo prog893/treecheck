@@ -40,16 +40,17 @@ func hrule(left, right string, cols int, title string, joins map[int]string) str
 		}
 	}
 	if title != "" {
-		// Indexed by rune, not by byte. Ranging a string yields byte offsets,
-		// so a multi-byte glyph in the title used to skip cells and leave
-		// border segments stranded inside the text.
-		t := []rune(" " + title + " ")
-		if len(t) > limit && limit > 3 {
-			t = append(t[:limit-2:limit-2], '…', ' ')
+		// Placed by cell, not by byte or by rune. A glyph can take two cells
+		// or none, and counting it as one leaves border segments stranded
+		// inside the text or pushes the corner out of line.
+		t := " " + title + " "
+		if textCells(t) > limit && limit > 3 {
+			t = headCells(t, limit-2) + "… "
 		}
-		if len(t) <= limit {
-			for i, r := range t {
-				cells[i+1] = string(r)
+		if n := textCells(t); n <= limit {
+			cells[1] = t
+			for i := 2; i <= n; i++ {
+				cells[i] = ""
 			}
 		}
 	}

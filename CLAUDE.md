@@ -140,9 +140,10 @@ runs the suite on both ubuntu and macOS, and cross-builds every release target.
 - **The full-screen view has no SIGWINCH handler.** It asks the terminal for
   its size every frame. A cached size drew the frame at the startup geometry
   forever.
-- **Measure text by visible cells, never `len()`.** Escape sequences occupy no
-  cells, and `↑` is three bytes. Use `visibleLen`, `truncVisible`,
-  `padVisible`, and index titles by rune.
+- **Measure text by terminal cells, never `len()` or rune count.** Escape
+  sequences occupy no cells, `↑` is three bytes, a kanji takes two cells, and a
+  decomposed kana from a macOS volume is two runes in one place. Use
+  `visibleLen`, `truncVisible`, `padVisible`, `textCells`.
 - **One write per frame, rows diffed against the previous frame.** A write per
   row lets the terminal paint a partial frame, which reads as flicker.
 - **Panes do not share borders.** A shared segment cannot show which of two

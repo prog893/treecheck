@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -104,6 +105,9 @@ func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, 
 			return
 		}
 		res.Entered[dirKey] = true
+		// Listing leaves a second descriptor behind on Darwin until the
+		// directory is closed. Rewinding releases it.
+		_, _ = dir.Seek(0, io.SeekStart)
 		sort.Slice(entries, func(i, j int) bool {
 			return entries[i].Name() < entries[j].Name()
 		})
@@ -191,9 +195,10 @@ func walkTree(displayRoot, walkRoot string, rootInfo os.FileInfo, maxDepth int, 
 	return res
 }
 
-// maxHeldDirs is how many levels of one walk keep their handle open. On Darwin
-// a directory that has been listed costs two descriptors until it is closed.
-const maxHeldDirs = 16
+// maxHeldDirs is how many levels of one walk keep their handle open. Below
+// that a parent is reopened by identity, which a volume without stable inode
+// numbers can fail, so it is set deeper than trees normally go.
+const maxHeldDirs = 48
 
 // reopenDir opens a directory again and requires it to be the same one.
 func reopenDir(path string, was os.FileInfo) (*os.File, error) {

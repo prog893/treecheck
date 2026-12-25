@@ -29,7 +29,12 @@ func openSidecarForRead(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 }
 
-func openSidecarForWrite(path string) (*os.File, error) {
-	return os.OpenFile(path,
-		os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o644)
+// openSidecarForWrite opens a sidecar, or with fresh set creates one that must
+// not exist yet.
+func openSidecarForWrite(path string, fresh bool) (*os.File, error) {
+	flags := os.O_RDWR | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	if fresh {
+		flags |= os.O_CREATE | os.O_EXCL
+	}
+	return os.OpenFile(path, flags, 0o644)
 }

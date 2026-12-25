@@ -449,13 +449,16 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 	}
 	// A sidecar destination that is a link would write through it to a file
 	// outside the scanned tree. Refuse it rather than following the link.
+	fresh := false
 	if fi, err := os.Lstat(sidecar); err == nil {
 		if !fi.Mode().IsRegular() || hardLinked(fi) {
 			v.Token, v.Outcome = TokenIOError, OutcomeIOError
 			v.Detail = []string{"sidecar destination is not a private regular file"}
 			return v
 		}
-	} else if err != nil && !os.IsNotExist(err) {
+	} else if os.IsNotExist(err) {
+		fresh = true
+	} else {
 		v.Token, v.Outcome = TokenIOError, OutcomeIOError
 		v.Detail = []string{"sidecar destination could not be examined"}
 		v.Err = err
@@ -465,11 +468,15 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 	// back can only ever restore this file. One that cannot be read is not
 	// opened at all: its contents could be neither restored nor shown.
 	var before []byte
-	sf, err := openSidecarForWrite(sidecar)
+	var opened os.FileInfo
+	// A sidecar that was absent has to be created by this open. If another
+	// writer got there first, that one stands.
+	sf, err := openSidecarForWrite(sidecar, fresh)
 	if err == nil {
 		// Validate the opened entry before truncating it: the pathname
 		// checked above can be replaced between the two operations.
 		of, serr := sf.Stat()
+		opened = of
 		if serr != nil || !of.Mode().IsRegular() || hardLinked(of) {
 			err = errSidecarNotRegular
 			if serr != nil {
@@ -477,6 +484,8 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 			}
 		} else if before, err = io.ReadAll(io.LimitReader(sf, maxSidecarBytes)); err == nil {
 			err = writeDigest(sf, before, of.Size(), current)
+			// From here the digest is in the sidecar, whatever closing says.
+			v.Created = err == nil
 		}
 	}
 	if sf != nil {
@@ -493,10 +502,16 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 			// Never opened, so never touched. Read only to be shown.
 			body, _ := readSidecar(sidecar)
 			before = []byte(body)
+		} else if fresh && !v.Created {
+			// Created by this attempt and left without a digest. An empty
+			// sidecar would pass for one that was there before.
+			if fi, serr := os.Lstat(sidecar); serr == nil && fi.Size() == 0 &&
+				opened != nil && os.SameFile(fi, opened) {
+				_ = os.Remove(sidecar)
+			}
 		}
 		return withPrevious(v, before)
 	}
-	v.Created = true
 
 	// Read the sidecar back and compare it against the digest still in hand.
 	//

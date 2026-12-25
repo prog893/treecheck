@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -867,23 +868,84 @@ func TestRefusedReplacementSaysWhy(t *testing.T) {
 	}
 }
 
+// inLimitedProcess runs the calling test again in a process of its own, where
+// it may lower resource limits. In the shared process a file-size limit also
+// stops the test framework from writing its log.
+func inLimitedProcess(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv("TREECHECK_LIMITED") != "" {
+		return true
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
+	cmd.Env = append(os.Environ(), "TREECHECK_LIMITED=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()) {
+		t.Errorf("%v\n%s", err, out)
+	}
+	return false
+}
+
+// withFileSizeLimit makes writes stop after limit bytes, as a quota would.
+func withFileSizeLimit(t *testing.T, limit uint64, f func()) {
+	t.Helper()
+	var old syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &old); err != nil {
+		t.Fatal(err)
+	}
+	low := old
+	low.Cur = limit
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &low); err != nil {
+		t.Fatal(err)
+	}
+	f()
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &old); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFailedCreationLeavesNoSidecar(t *testing.T) {
+	if !inLimitedProcess(t) {
+		return
+	}
+	empty := ""
+	for _, limit := range []uint64{0, 32} {
+		d, files := scannedFixture(t, []*string{nil, &empty})
+		withFileSizeLimit(t, limit, func() {
+			d.processFiles(d.filesFor(actionScope{path: d.roots[0], files: files}, scopeCreateMissing), scopeCreateMissing)
+		})
+		if c := d.res.counts; c.IOErr != 2 || c.Created != 0 {
+			t.Errorf("limit %d: %+v", limit, c)
+		}
+		if _, err := os.Lstat(files[0].Path + hashExt); !os.IsNotExist(err) {
+			t.Errorf("limit %d: a sidecar was left behind: %v", limit, err)
+		}
+		// One that was there already, though empty, is not this run's to remove.
+		if fi, err := os.Lstat(files[1].Path + hashExt); err != nil || fi.Size() != 0 {
+			t.Errorf("limit %d: the existing empty sidecar changed: %v, %v", limit, fi, err)
+		}
+	}
+}
+
+func TestFreshSidecarNeverOpensAnExistingOne(t *testing.T) {
+	side := filepath.Join(t.TempDir(), "f.bin"+hashExt)
+	if err := os.WriteFile(side, []byte("another writer"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := openSidecarForWrite(side, true); !os.IsExist(err) {
+		f.Close()
+		t.Errorf("opened a sidecar that had appeared: %v", err)
+	}
+}
+
 func TestPartialWriteRestoresTheRealSidecar(t *testing.T) {
+	if !inLimitedProcess(t) {
+		return
+	}
 	old := sha256Hex("old")
 	d, files := scannedFixture(t, []*string{&old})
 	agreed := d.filesFor(actionScope{path: files[0].Path, files: files}, scopeRecreate)
-	var limit syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
-		t.Fatal(err)
-	}
-	low := limit
-	low.Cur = 32 // half a digest fits, and then the write fails
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &low); err != nil {
-		t.Skipf("cannot lower the file size limit: %v", err)
-	}
-	d.processFiles(agreed, scopeRecreate)
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
-		t.Fatal(err)
-	}
+	// Half a digest fits, and then the write fails.
+	withFileSizeLimit(t, 32, func() { d.processFiles(agreed, scopeRecreate) })
 	v := d.verdicts[files[0].Path]
 	if v.Outcome != OutcomeIOError || !contains(v.Detail, old) {
 		t.Errorf("verdict = %+v", v)

@@ -52,11 +52,27 @@ func modalRows(rows, cols int, c *colors, title string, lines []string, buttons 
 	}
 
 	buttonRows := modalButtonRows(buttons, c, sel, w-4)
+	all := lines
 	lines = fitLines(wrapLines(lines, w-4), rows-3-len(buttonRows))
 
 	place := func(row string) string {
 		left := (cols - w) / 2
 		return strings.Repeat(" ", left) + row + strings.Repeat(" ", cols-w-left)
+	}
+	if rows < 3+len(buttonRows) {
+		// Too short for the frame. The selected button stays in view, since
+		// Enter presses it whether or not it can be seen.
+		selected := buttonRows[0]
+		for _, row := range buttonRows {
+			if strings.Contains(row, cursorMark) {
+				selected = row
+			}
+		}
+		text := fitLines(wrapLines(all, w-4), rows-1)
+		for i, row := range append(text[:len(text):len(text)], selected) {
+			frame[i] = place(padVisible(truncVisible(" "+row, w), w))
+		}
+		return frame
 	}
 	box := make([]string, 0, len(lines)+len(buttonRows)+3)
 	box = append(box, place(hrule(bTL, bTR, w, title, nil)))
