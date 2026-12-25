@@ -175,8 +175,11 @@ runs the suite on both ubuntu and macOS, and cross-builds every release target.
   spelling let an intact file hide a corrupt one after an action.
 - **A directory that has been listed costs two descriptors on Darwin**, and
   walks run in parallel. `maxHeldDirs` and `maxWalks` together bound them.
-- **A small write can stop part-way** at a quota or a file-size limit.
-  `writeDigest` never truncates first, and puts the old bytes back.
+- **A small write can stop part-way** at a quota or a file-size limit, and
+  `os.File.WriteAt` then returns 0 whatever landed. A restore that trusted the
+  count did nothing. `writeDigest` never truncates first, puts the old bytes
+  back, and reads the file to see whether that worked. A fake file hid this;
+  the test that found it lowers `RLIMIT_FSIZE` on a real one.
 - **Enforce a rule once.** `--max-depth` was checked by the directory prune and
   again per file; either alone was correct, so a test could not tell when one
   of them rotted.

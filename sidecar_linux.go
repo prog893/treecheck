@@ -28,5 +28,5 @@ func openSidecarForRead(path string) (*os.File, error) {
 
 func openSidecarForWrite(path string) (*os.File, error) {
 	return os.OpenFile(path,
-		os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o644)
+		os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o644)
 }

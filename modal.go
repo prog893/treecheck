@@ -1,15 +1,17 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"syscall"
 )
 
 // modalRows composes a centered modal as a frame of exactly rows rows, each at
-// most cols visible cells wide. The box is four rows of chrome (top rule, a
-// blank row, the buttons row and the bottom rule) plus one row per message
-// line. Lines that do not fit are dropped from the end.
+// most cols visible cells wide. The box is a top rule, a blank row, the
+// message, the buttons and the bottom rule. Long lines and rows of buttons are
+// wrapped. When the message is too tall its blank lines go first, and then its
+// end, with a count of what is missing.
 func modalRows(rows, cols int, c *colors, title string, lines []string, buttons []string, sel int) []string {
 	if rows <= 0 {
 		return nil
@@ -49,25 +51,22 @@ func modalRows(rows, cols int, c *colors, title string, lines []string, buttons 
 		return frame
 	}
 
-	n := len(lines)
-	if n > rows-4 {
-		n = rows - 4
-	}
-	if n < 0 {
-		n = 0
-	}
+	buttonRows := modalButtonRows(buttons, c, sel, w-4)
+	lines = fitLines(wrapLines(lines, w-4), rows-3-len(buttonRows))
 
 	place := func(row string) string {
 		left := (cols - w) / 2
 		return strings.Repeat(" ", left) + row + strings.Repeat(" ", cols-w-left)
 	}
-	box := make([]string, 0, n+4)
+	box := make([]string, 0, len(lines)+len(buttonRows)+3)
 	box = append(box, place(hrule(bTL, bTR, w, title, nil)))
 	box = append(box, place(boxRowFocus(w, "", c, false)))
-	for _, line := range lines[:n] {
+	for _, line := range lines {
 		box = append(box, place(boxRowFocus(w, " "+line+" ", c, false)))
 	}
-	box = append(box, place(boxRowFocus(w, " "+modalButtonRow(buttons, c, sel)+" ", c, false)))
+	for _, row := range buttonRows {
+		box = append(box, place(boxRowFocus(w, " "+row+" ", c, false)))
+	}
 	box = append(box, place(hrule(bBL, bBR, w, "", nil)))
 
 	top := (rows - len(box)) / 2
@@ -80,6 +79,60 @@ func modalRows(rows, cols int, c *colors, title string, lines []string, buttons 
 		}
 	}
 	return frame
+}
+
+// wrapLines breaks lines wider than w.
+func wrapLines(lines []string, w int) []string {
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		out = append(out, wrapVisible(line, w)...)
+	}
+	return out
+}
+
+// fitLines reduces lines to at most n without hiding that it did.
+func fitLines(lines []string, n int) []string {
+	if len(lines) <= n {
+		return lines
+	}
+	if n <= 0 {
+		return nil
+	}
+	text := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			text = append(text, line)
+		}
+	}
+	if len(text) <= n {
+		return text
+	}
+	if n == 1 {
+		return text[:1] // what the prompt is about outranks the count
+	}
+	return append(text[:n-1:n-1], fmt.Sprintf("... %d more lines, enlarge the window", len(text)-n+1))
+}
+
+// modalButtonRows breaks the buttons over as many rows as w requires, since a
+// button that is cut off can still be selected and pressed.
+func modalButtonRows(buttons []string, c *colors, sel, w int) []string {
+	var rows []string
+	for i := range buttons {
+		at := -1
+		if i == sel {
+			at = 0
+		}
+		b := modalButtonRow(buttons[i:i+1], c, at)
+		if k := len(rows); k > 0 && visibleLen(rows[k-1])+visibleLen(b) <= w {
+			rows[k-1] += b
+		} else {
+			rows = append(rows, b)
+		}
+	}
+	if len(rows) == 0 {
+		rows = []string{""}
+	}
+	return rows
 }
 
 // modalButtonRow renders the buttons as "[ label ]" groups, each after one cell

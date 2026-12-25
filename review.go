@@ -130,12 +130,19 @@ func assess(f Failure, fo forensics) []string {
 		if len(f.Detail) > 0 && strings.HasPrefix(f.Detail[0], "sidecar") {
 			lines := []string{f.Detail[0]}
 			if f.Err != nil {
-				lines = append(lines, displayPath(f.Err.Error()))
+				lines = append(lines, reason(f.Err))
 			}
-			return append(lines, "a problem with the sidecar, not a reading of the file")
+			lines = append(lines, "a problem with the sidecar, not a reading of the file")
+			for _, l := range f.Detail[1:] {
+				// The previous digest has a row of its own.
+				if !strings.HasPrefix(l, previousDigest) {
+					lines = append(lines, l)
+				}
+			}
+			return lines
 		}
 		if fo.fileErr != nil {
-			return []string{"the file could not be examined: " + displayPath(fo.fileErr.Error())}
+			return []string{"the file could not be examined: " + reason(fo.fileErr)}
 		}
 		if !fo.fileOK {
 			return []string{"the file is gone"}
@@ -148,7 +155,7 @@ func assess(f Failure, fo forensics) []string {
 		}
 		if f.Err != nil {
 			return []string{
-				"the read failed: " + displayPath(f.Err.Error()),
+				"the read failed: " + reason(f.Err),
 				"readable by permission but not in fact readable: suspect the device",
 			}
 		}
@@ -174,6 +181,15 @@ func assess(f Failure, fo forensics) []string {
 		}
 	}
 	return nil
+}
+
+// reason is what went wrong without the path, which the details already show
+// and which is long enough to push the reason itself out of sight.
+func reason(err error) string {
+	if pe, ok := err.(*os.PathError); ok {
+		err = pe.Err
+	}
+	return displayPath(err.Error())
 }
 
 // results is everything the view needs to describe a finished run.

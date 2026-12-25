@@ -110,6 +110,10 @@ func (d *Display) actionModalContent(s actionScope) (title string, lines, button
 	return title, lines, buttons, acts
 }
 
+// uncut asks for lines at their full length. The prompt decides how to show
+// them: it wraps what does not fit rather than dropping the end.
+const uncut = 1 << 16
+
 func (d *Display) fileDetailLines(path string) []string {
 	d.mu.Lock()
 	var failure *Failure
@@ -124,11 +128,11 @@ func (d *Display) fileDetailLines(path string) []string {
 	v, hasVerdict := d.verdicts[path]
 	d.mu.Unlock()
 	if failure != nil {
-		return d.detailPane(0, 80, *failure)
+		return d.detailPane(0, uncut, *failure)
 	}
 	// The same reading as a failure gets, so a healthy file can be compared
 	// with a damaged one.
-	lines := d.detailPane(0, 80, Failure{Path: path, CheckPath: v.CheckPath, Outcome: v.Outcome})
+	lines := d.detailPane(0, uncut, Failure{Path: path, CheckPath: v.CheckPath, Outcome: v.Outcome})
 	if hasVerdict {
 		lines = append(lines, "", " result    "+v.Token)
 		for _, detail := range v.Detail {

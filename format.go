@@ -189,6 +189,45 @@ func truncVisible(s string, w int) string {
 	return b.String()
 }
 
+// wrapVisible breaks a line into pieces of at most w cells. A style that is
+// open at a break is closed there and opened again on the next piece.
+func wrapVisible(s string, w int) []string {
+	if w <= 0 || visibleLen(s) <= w {
+		return []string{s}
+	}
+	var out []string
+	var b strings.Builder
+	var esc, style string
+	n := 0
+	for _, r := range s {
+		switch {
+		case esc != "" || r == 0x1b:
+			esc += string(r)
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+				b.WriteString(esc)
+				style = esc
+				if esc == "\033[0m" {
+					style = ""
+				}
+				esc = ""
+			}
+		default:
+			if n == w {
+				if style != "" {
+					b.WriteString("\033[0m")
+				}
+				out = append(out, b.String())
+				b.Reset()
+				b.WriteString(style)
+				n = 0
+			}
+			b.WriteRune(r)
+			n++
+		}
+	}
+	return append(out, b.String())
+}
+
 // padVisible pads to a visible width, ignoring escape sequences.
 func padVisible(s string, w int) string {
 	if n := visibleLen(s); n < w {

@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -595,7 +597,19 @@ func (f *fakeSidecar) WriteAt(p []byte, off int64) (int, error) {
 	if need := int(off) + len(p); need > len(f.body) {
 		f.body = append(f.body, make([]byte, need-len(f.body))...)
 	}
-	return copy(f.body[off:], p), err
+	n := copy(f.body[off:], p)
+	if err != nil {
+		n = 0 // as os.File reports it, whatever landed
+	}
+	return n, err
+}
+
+func (f *fakeSidecar) ReadAt(p []byte, off int64) (int, error) {
+	n := copy(p, f.body[off:])
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
 }
 
 func (f *fakeSidecar) Truncate(n int64) error {
@@ -612,22 +626,19 @@ func TestFailedWriteLeavesTheOldSidecar(t *testing.T) {
 	for name, old := range map[string]string{
 		"digest": sha256Hex("old") + "\n", "long": strings.Repeat("previous ", 20), "short": "junk", "empty": "",
 	} {
-		head := []byte(old)
-		if len(head) > digestLine {
-			head = head[:digestLine]
-		}
+		before := []byte(old)
 		failures := map[string]*fakeSidecar{"truncate": {truncErr: noSpace}}
 		for _, accepts := range []int{0, 2, 32, 64} {
 			failures["write "+itoa(accepts)] = &fakeSidecar{accepts: accepts, writeErr: noSpace}
 		}
 		for what, f := range failures {
 			f.body = []byte(old)
-			if err := writeDigest(f, head, int64(len(old)), digest); !errors.Is(err, noSpace) || string(f.body) != old {
+			if err := writeDigest(f, before, int64(len(old)), digest); !errors.Is(err, noSpace) || string(f.body) != old {
 				t.Errorf("%s, %s failed: left %q, %v", name, what, f.body, err)
 			}
 		}
 		f := &fakeSidecar{body: []byte(old)}
-		if err := writeDigest(f, head, int64(len(old)), digest); err != nil || string(f.body) != digest+"\n" {
+		if err := writeDigest(f, before, int64(len(old)), digest); err != nil || string(f.body) != digest+"\n" {
 			t.Errorf("%s: sidecar = %q, %v", name, f.body, err)
 		}
 	}
@@ -647,7 +658,7 @@ func TestFailedReadBackKeepsTheOldDigest(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		v := confirmSidecar(Verdict{Path: "f.bin"}, side, now, []byte(old+"\n"))
+		v := confirmSidecar(Verdict{Path: "f.bin"}, side, now, []byte("  "+old+"\n"))
 		if v.Outcome == OutcomeOK || !contains(v.Detail, old) {
 			t.Errorf("%s: %+v", name, v)
 		}
@@ -809,5 +820,78 @@ func TestDigestPresentInTheRecordedStateIsNotOverwritten(t *testing.T) {
 	d.processFiles(agreed, scopeRecreate)
 	if got, err := readSidecar(files[0].Path + hashExt); err != nil || got != valid {
 		t.Errorf("valid digest was overwritten: %q, %v", got, err)
+	}
+}
+
+func TestNarrowPromptShowsEverythingItHolds(t *testing.T) {
+	digest := strings.Repeat("0123456789abcdef", 4)
+	c := newColors(true)
+	lines := []string{" file  x", "", " previous  " + c.red(digest)}
+	buttons := []string{"Rescan 20", "Create missing 2", "Recreate 2", "Close"}
+	for _, cols := range []int{30, 40, 60, 79, 100} {
+		for sel := range buttons {
+			var text strings.Builder
+			for _, row := range modalRows(24, cols, c, "file details", lines, buttons, sel) {
+				if visibleLen(row) > cols {
+					t.Fatalf("%d cols: row is %d wide", cols, visibleLen(row))
+				}
+				plain := ansiPattern.ReplaceAllString(row, "")
+				if i := strings.Index(plain, bV); i >= 0 {
+					plain = strings.Trim(plain[i:strings.LastIndex(plain, bV)], bV+" ")
+					text.WriteString(plain)
+				}
+			}
+			if !strings.Contains(text.String(), digest) {
+				t.Errorf("%d cols: digest is cut: %s", cols, text.String())
+			}
+			for _, b := range buttons {
+				if !strings.Contains(text.String(), "[ "+b+" ]") {
+					t.Errorf("%d cols: button %q is cut: %s", cols, b, text.String())
+				}
+			}
+		}
+	}
+}
+
+var ansiPattern = regexp.MustCompile("\033\\[[0-9;]*[A-Za-z]")
+
+func TestRefusedReplacementSaysWhy(t *testing.T) {
+	d, _ := actionFixture(t)
+	why := "changed since the scan, so no sidecar was written"
+	pane := strings.Join(d.detailPane(0, uncut, Failure{Path: "/synthetic/f.bin", Outcome: OutcomeIOError,
+		Err:    &os.PathError{Op: "open", Path: "/synthetic/f.bin" + hashExt, Err: syscall.EACCES},
+		Detail: []string{"sidecar could not be read", previousDigest + sha256Hex("old"), why}}), "\n")
+	if !strings.Contains(pane, why) || strings.Count(pane, sha256Hex("old")) != 1 ||
+		!strings.Contains(pane, "permission denied") {
+		t.Errorf("details are incomplete or repeated:\n%s", pane)
+	}
+}
+
+func TestPartialWriteRestoresTheRealSidecar(t *testing.T) {
+	old := sha256Hex("old")
+	d, files := scannedFixture(t, []*string{&old})
+	agreed := d.filesFor(actionScope{path: files[0].Path, files: files}, scopeRecreate)
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	low := limit
+	low.Cur = 32 // half a digest fits, and then the write fails
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &low); err != nil {
+		t.Skipf("cannot lower the file size limit: %v", err)
+	}
+	d.processFiles(agreed, scopeRecreate)
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	v := d.verdicts[files[0].Path]
+	if v.Outcome != OutcomeIOError || !contains(v.Detail, old) {
+		t.Errorf("verdict = %+v", v)
+	}
+	if v.Err == nil || strings.Contains(v.Err.Error(), "could not be put back") {
+		t.Errorf("restore reported as failed: %v", v.Err)
+	}
+	if got, err := readSidecar(files[0].Path + hashExt); err != nil || got != old {
+		t.Errorf("sidecar = %q, %v, want the old digest", got, err)
 	}
 }

@@ -88,19 +88,21 @@ func TestModalRowsClampsSelection(t *testing.T) {
 	}
 }
 
-func TestModalRowsClipsLinesAtTheEnd(t *testing.T) {
-	lines := []string{"keep-one", "keep-two", "keep-three", "drop-four", "drop-five", "drop-six"}
-	frame := modalRows(7, 80, nil, "Confirm", lines, []string{"OK"}, 0)
-	joined := strings.Join(frame, "\n")
-	for _, want := range lines[:3] {
+func TestModalRowsSaysWhatItClips(t *testing.T) {
+	lines := []string{"keep-one", "", "keep-two", "drop-three", "drop-four", "drop-five"}
+	joined := strings.Join(modalRows(7, 80, nil, "Confirm", lines, []string{"OK"}, 0), "\n")
+	for _, want := range []string{"keep-one", "keep-two", "... 3 more lines", "[ OK ]"} {
 		if !strings.Contains(joined, want) {
-			t.Errorf("line %q was dropped: %q", want, joined)
+			t.Errorf("%q is missing: %q", want, joined)
 		}
 	}
-	for _, gone := range lines[3:] {
-		if strings.Contains(joined, gone) {
-			t.Errorf("line %q should have been clipped: %q", gone, joined)
-		}
+	if strings.Contains(joined, "drop-") {
+		t.Errorf("clipped lines are shown: %q", joined)
+	}
+	// Dropping blank lines alone is enough here, so nothing is reported.
+	joined = strings.Join(modalRows(9, 80, nil, "Confirm", lines, []string{"OK"}, 0), "\n")
+	if !strings.Contains(joined, "drop-five") || strings.Contains(joined, "more lines") {
+		t.Errorf("text was clipped before blank lines: %q", joined)
 	}
 }
 
