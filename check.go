@@ -24,6 +24,7 @@ var (
 	errInterrupted       = errors.New("interrupted")
 	errSidecarTooBig     = errors.New("sidecar is larger than a digest could be")
 	errSidecarNotRegular = errors.New("sidecar is not a regular file")
+	errSidecarChanged    = errors.New("another writer changed the sidecar first")
 	errFileNotRegular    = errors.New("no longer a regular file")
 )
 
@@ -301,6 +302,17 @@ func writeDigest(f sidecarFile, before []byte, size int64, digest string) error 
 	return err
 }
 
+// mayReplace judges the contents read from the handle about to be written, the
+// last look there is. Without force only an empty sidecar is filled, and a
+// replacement that was confirmed covers only the digest that was shown.
+func mayReplace(before []byte, force bool, prior *Verdict) error {
+	body := strings.TrimSpace(string(before))
+	if !force && body != "" || prior != nil && prior.Recorded != "" && !strings.EqualFold(body, prior.Recorded) {
+		return errSidecarChanged
+	}
+	return nil
+}
+
 // previousDigest is the detail line that keeps a replaced digest in view when
 // replacing it went wrong. It may exist nowhere else by then.
 const previousDigest = "previous  "
@@ -468,7 +480,6 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 	// back can only ever restore this file. One that cannot be read is not
 	// opened at all: its contents could be neither restored nor shown.
 	var before []byte
-	var opened os.FileInfo
 	// A sidecar that was absent has to be created by this open. If another
 	// writer got there first, that one stands.
 	sf, err := openSidecarForWrite(sidecar, fresh)
@@ -476,14 +487,15 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 		// Validate the opened entry before truncating it: the pathname
 		// checked above can be replaced between the two operations.
 		of, serr := sf.Stat()
-		opened = of
 		if serr != nil || !of.Mode().IsRegular() || hardLinked(of) {
 			err = errSidecarNotRegular
 			if serr != nil {
 				err = serr
 			}
 		} else if before, err = io.ReadAll(io.LimitReader(sf, maxSidecarBytes)); err == nil {
-			err = writeDigest(sf, before, of.Size(), current)
+			if err = mayReplace(before, opts.force, f.Prior); err == nil {
+				err = writeDigest(sf, before, of.Size(), current)
+			}
 			// From here the digest is in the sidecar, whatever closing says.
 			v.Created = err == nil
 		}
@@ -503,12 +515,9 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 			body, _ := readSidecar(sidecar)
 			before = []byte(body)
 		} else if fresh && !v.Created {
-			// Created by this attempt and left without a digest. An empty
-			// sidecar would pass for one that was there before.
-			if fi, serr := os.Lstat(sidecar); serr == nil && fi.Size() == 0 &&
-				opened != nil && os.SameFile(fi, opened) {
-				_ = os.Remove(sidecar)
-			}
+			// Not removed: between looking at it and removing it, another
+			// writer could have put a digest there.
+			v.Detail = append(v.Detail, "an empty or partial sidecar may have been left behind")
 		}
 		return withPrevious(v, before)
 	}

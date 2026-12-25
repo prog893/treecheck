@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -370,17 +369,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 		// A folded child is never walked on its own. Confirm it still exists
 		// with the identity the fold was approved against.
 		for _, d := range nested {
-			if _, err := os.Lstat(d.clean); err != nil {
-				fail("nested root %s changed before the walk", displayPath(d.given))
-				return 1
-			}
-			resolved, err := filepath.EvalSymlinks(d.clean)
-			if err != nil || filepath.Clean(resolved) != d.resolved {
-				fail("nested root %s changed before the walk", displayPath(d.given))
-				return 1
-			}
-			fi, err := os.Stat(d.resolved)
-			if err != nil || d.info == nil || !os.SameFile(fi, d.info) {
+			if !foldStillHolds(d) {
 				fail("nested root %s changed before the walk", displayPath(d.given))
 				return 1
 			}

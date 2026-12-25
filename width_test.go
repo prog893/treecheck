@@ -17,6 +17,7 @@ const (
 func TestTextIsMeasuredInCells(t *testing.T) {
 	for s, want := range map[string]int{
 		"abc": 3, kanji: 4, composed: 2, decomposed: 2, hangul: 2, "e\u0301": 1,
+		"\U0001f5a5\U0001f321": 2, "\U0001f600\U0001f4c1": 4,
 		mixed: 8, bV + bTL + cursorMark + "\u2191\u2026": 5,
 	} {
 		if got := visibleLen("\033[31m" + s + "\033[0m"); got != want {

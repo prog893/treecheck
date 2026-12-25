@@ -903,7 +903,7 @@ func withFileSizeLimit(t *testing.T, limit uint64, f func()) {
 	}
 }
 
-func TestFailedCreationLeavesNoSidecar(t *testing.T) {
+func TestFailedCreationIsReported(t *testing.T) {
 	if !inLimitedProcess(t) {
 		return
 	}
@@ -916,8 +916,9 @@ func TestFailedCreationLeavesNoSidecar(t *testing.T) {
 		if c := d.res.counts; c.IOErr != 2 || c.Created != 0 {
 			t.Errorf("limit %d: %+v", limit, c)
 		}
-		if _, err := os.Lstat(files[0].Path + hashExt); !os.IsNotExist(err) {
-			t.Errorf("limit %d: a sidecar was left behind: %v", limit, err)
+		if got, err := readSidecar(files[0].Path + hashExt); err != nil || got != "" ||
+			!contains(d.verdicts[files[0].Path].Detail, "left behind") {
+			t.Errorf("limit %d: %q, %v, %+v", limit, got, err, d.verdicts[files[0].Path])
 		}
 		// One that was there already, though empty, is not this run's to remove.
 		if fi, err := os.Lstat(files[1].Path + hashExt); err != nil || fi.Size() != 0 {
@@ -955,5 +956,28 @@ func TestPartialWriteRestoresTheRealSidecar(t *testing.T) {
 	}
 	if got, err := readSidecar(files[0].Path + hashExt); err != nil || got != old {
 		t.Errorf("sidecar = %q, %v, want the old digest", got, err)
+	}
+}
+
+func TestLastLookBeforeReplacing(t *testing.T) {
+	old, other := sha256Hex("old"), sha256Hex("other")
+	for name, c := range map[string]struct {
+		before string
+		force  bool
+		prior  *Verdict
+		want   bool
+	}{
+		"fill an empty sidecar":          {"", false, nil, true},
+		"fill one of only whitespace":    {" \n", false, nil, true},
+		"filled by another writer":       {other, false, nil, false},
+		"forced":                         {other, true, nil, true},
+		"confirmed digest":               {old + "\n", true, &Verdict{Recorded: old}, true},
+		"confirmed, then replaced":       {other, true, &Verdict{Recorded: old}, false},
+		"confirmed without a digest":     {"junk", true, &Verdict{}, true},
+		"create missing, filled by then": {other, false, &Verdict{}, false},
+	} {
+		if err := mayReplace([]byte(c.before), c.force, c.prior); (err == nil) != c.want {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

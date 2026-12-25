@@ -230,3 +230,24 @@ func unreachedFolds(nested []rootSpec, walks []walkResult) []int {
 	}
 	return missed
 }
+
+// foldStillHolds reports whether a folded root is still the directory whose
+// fold was approved. The operand is looked up as it was typed as well: a link
+// inside it can have moved while the prompt was open.
+func foldStillHolds(d rootSpec) bool {
+	if d.info == nil {
+		return false
+	}
+	if _, err := os.Lstat(d.clean); err != nil {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(d.clean); err != nil || filepath.Clean(resolved) != d.resolved {
+		return false
+	}
+	for _, path := range []string{d.resolved, d.given} {
+		if fi, err := os.Stat(path); err != nil || !os.SameFile(fi, d.info) {
+			return false
+		}
+	}
+	return true
+}

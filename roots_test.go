@@ -341,3 +341,25 @@ func TestDeepTreesDoNotExhaustDescriptors(t *testing.T) {
 	check(perWalk+30, roots[:1])
 	check(maxWalks*perWalk+30, roots)
 }
+
+func TestFoldDoesNotHoldOnceTheOperandLeadsElsewhere(t *testing.T) {
+	logical, real := linkedCwd(t)
+	link := filepath.Join(logical, "link")
+	d := resolveRoots([]string{link + "/.."})[0]
+	if d.err != nil || d.resolved != real || !foldStillHolds(d) {
+		t.Fatalf("fixture: %+v", d)
+	}
+	elsewhere := filepath.Join(t.TempDir(), "cwd")
+	if err := os.Mkdir(elsewhere, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, link); err != nil {
+		t.Fatal(err)
+	}
+	if foldStillHolds(d) {
+		t.Error("the operand names another directory, yet the fold still holds")
+	}
+}
