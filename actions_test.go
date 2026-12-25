@@ -981,3 +981,32 @@ func TestLastLookBeforeReplacing(t *testing.T) {
 		}
 	}
 }
+
+func TestRescanInACreateRunDoesNotExcuseALostSidecar(t *testing.T) {
+	good, wrong, junk := sha256Hex("abc"), sha256Hex("old"), "not a digest"
+	for _, strict := range []bool{false, true} {
+		d, files := scannedFixture(t, []*string{&wrong, &junk, &good})
+		d.res.create, d.res.strict = true, strict
+		if err := os.Remove(files[0].Path + hashExt); err != nil {
+			t.Fatal(err)
+		}
+		// A create run does not count an unusable sidecar against itself, and
+		// rescanning some other file is no reason to start.
+		d.processFiles(files[2:], scopeRescan)
+		if d.res.status != 1 {
+			t.Fatalf("strict=%v: status %d with a mismatch outstanding", strict, d.res.status)
+		}
+		d.processFiles(files[:1], scopeRescan)
+		want := 2
+		if strict {
+			want = 1
+		}
+		if d.res.counts.Mismatch != 0 || d.res.status != want {
+			t.Errorf("strict=%v: status %d, want %d: %+v", strict, d.res.status, want, d.res.counts)
+		}
+		d.processFiles(d.filesFor(actionScope{files: files[:1]}, scopeCreateMissing), scopeCreateMissing)
+		if d.res.status != 0 {
+			t.Errorf("strict=%v: status %d once the sidecar was created again", strict, d.res.status)
+		}
+	}
+}

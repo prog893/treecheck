@@ -715,7 +715,13 @@ func (d *Display) refreshResults() {
 	}
 	counts.Unreached = len(d.files) - counts.Scanned
 	res.counts = counts
-	res.status = counts.ExitCode(res.walkFailed, false, res.strict, res.create)
+	create := res.create
+	for _, v := range verdicts {
+		if v.rescanned && v.Outcome == OutcomeMissing {
+			create = false
+		}
+	}
+	res.status = counts.ExitCode(res.walkFailed, false, res.strict, create)
 
 	d.nOK.Store(okCount)
 	d.nMismatch.Store(mismatch)

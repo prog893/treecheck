@@ -58,6 +58,10 @@ type Verdict struct {
 	// What a file without a usable sidecar looked like, so a later action can
 	// tell whether it is still that file.
 	fileState, sideState diskState
+
+	// rescanned marks a verdict from a rescan, which only reads. A create run
+	// does not count missing sidecars as a failure, but a rescan has to.
+	rescanned bool
 }
 
 // Render lays out the verdict line and any detail beneath it. Detail is
