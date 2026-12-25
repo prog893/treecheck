@@ -1010,3 +1010,38 @@ func TestRescanInACreateRunDoesNotExcuseALostSidecar(t *testing.T) {
 		}
 	}
 }
+
+func TestRefusedActionInACreateRunIsNotClean(t *testing.T) {
+	wrong, junk := sha256Hex("old"), "not a digest"
+	for _, strict := range []bool{false, true} {
+		want := 2
+		if strict {
+			want = 1
+		}
+		// The sidecar goes before the confirmed replacement gets to it.
+		d, files := scannedFixture(t, []*string{&wrong, nil})
+		d.res.create, d.res.strict = true, strict
+		s := actionScope{path: d.roots[0], files: files, folder: true}
+		agreed := d.filesFor(s, scopeRecreate)
+		if err := os.Remove(files[0].Path + hashExt); err != nil {
+			t.Fatal(err)
+		}
+		d.processFiles(agreed, scopeRecreate)
+		if d.res.counts.Created != 0 || d.res.status != want {
+			t.Errorf("recreate, strict=%v: status %d, want %d: %+v", strict, d.res.status, want, d.res.counts)
+		}
+		// An unusable sidecar appears before one is created for a file a
+		// rescan found without.
+		d, files = scannedFixture(t, []*string{nil})
+		d.res.create, d.res.strict = true, strict
+		d.processFiles(files, scopeRescan)
+		agreed = d.filesFor(actionScope{files: files}, scopeCreateMissing)
+		if err := os.WriteFile(files[0].Path+hashExt, []byte(junk), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		d.processFiles(agreed, scopeCreateMissing)
+		if d.res.counts.Created != 0 || d.res.status != want {
+			t.Errorf("create, strict=%v: status %d, want %d: %+v", strict, d.res.status, want, d.res.counts)
+		}
+	}
+}

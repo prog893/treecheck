@@ -59,9 +59,10 @@ type Verdict struct {
 	// tell whether it is still that file.
 	fileState, sideState diskState
 
-	// rescanned marks a verdict from a rescan, which only reads. A create run
-	// does not count missing sidecars as a failure, but a rescan has to.
-	rescanned bool
+	// fromAction marks a verdict from an action in the results view. A create
+	// run does not count missing sidecars as a failure, but an action that
+	// still ends in one has repaired nothing.
+	fromAction bool
 }
 
 // Render lays out the verdict line and any detail beneath it. Detail is

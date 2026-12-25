@@ -269,7 +269,7 @@ func (d *Display) processFiles(files []File, act scopeAction) {
 		// The run did write this sidecar, whatever a later look at it found.
 		d.mu.Lock()
 		v.Created = v.Created || d.verdicts[v.Path].Created
-		v.rescanned = act == scopeRescan
+		v.fromAction = true
 		// The evidence was read before the action and may no longer hold.
 		delete(d.forensics, v.Path)
 		d.mu.Unlock()

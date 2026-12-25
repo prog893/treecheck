@@ -717,7 +717,7 @@ func (d *Display) refreshResults() {
 	res.counts = counts
 	create := res.create
 	for _, v := range verdicts {
-		if v.rescanned && v.Outcome == OutcomeMissing {
+		if v.fromAction && v.Outcome == OutcomeMissing {
 			create = false
 		}
 	}
