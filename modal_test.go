@@ -69,11 +69,14 @@ func TestModalRowsButtonHighlight(t *testing.T) {
 	colored := &colors{on: true}
 	frame := modalRows(24, 80, colored, "Confirm", lines, buttons, 1)
 	joined := strings.Join(frame, "\n")
-	if want := colored.cyan("[ " + buttons[1] + " ]"); !strings.Contains(joined, want) {
+	if want := colored.selected("[ " + buttons[1] + " ]"); !strings.Contains(joined, want) {
 		t.Errorf("selected button is not highlighted: %q", joined)
 	}
-	if want := colored.cyan("[ " + buttons[0] + " ]"); strings.Contains(joined, want) {
+	if want := colored.selected("[ " + buttons[0] + " ]"); strings.Contains(joined, want) {
 		t.Errorf("unselected button is highlighted: %q", joined)
+	}
+	if strings.Contains(joined, cursorMark) {
+		t.Errorf("a highlighted button needs no cursor: %q", joined)
 	}
 }
 

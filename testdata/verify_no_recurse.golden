@@ -10,7 +10,7 @@ MISMATCH ROOT/bad.bin
 missing  ROOT/emptysc.bin
          sidecar is empty
 ok       ROOT/good.bin
-missing  ROOT/junksc.bin
+MISMATCH ROOT/junksc.bin
          sidecar does not hold a SHA-256 digest
 io-error ROOT/noperm.bin
          file could not be read
@@ -18,9 +18,10 @@ missing  ROOT/nosidecar.bin
 
 Scanned:         6 files
 Verified:        1
-Mismatched:      1   <- corrupt
+Mismatched:      2   <- corrupt
   ROOT/bad.bin
-Missing/empty:   3
+  ROOT/junksc.bin
+Missing/empty:   2
 I/O errors:      1
   ROOT/noperm.bin
 Elapsed:         X

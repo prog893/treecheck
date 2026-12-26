@@ -220,7 +220,7 @@ func TestReviewKeepsSelectionVisible(t *testing.T) {
 // re-create the sidecar, and the timestamps are what separate the two.
 func TestAssessSeparatesEditFromCorruption(t *testing.T) {
 	base := time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC)
-	f := Failure{Outcome: OutcomeMismatch}
+	f := Failure{Outcome: OutcomeMismatch, Recorded: sha256Hex("old")}
 
 	edited := assess(f, forensics{fileOK: true, sideOK: true,
 		sideMod: base, fileMod: base.Add(2 * time.Hour)})
@@ -257,14 +257,14 @@ func TestAssessNamesTheRemedy(t *testing.T) {
 		fo   forensics
 		want string
 	}{
-		{"no sidecar", Failure{Outcome: OutcomeMissing}, forensics{fileOK: true}, "-c"},
+		{"no sidecar", Failure{Outcome: OutcomeMissing}, forensics{fileOK: true}, "create one"},
 		{"empty sidecar", Failure{Outcome: OutcomeMissing},
-			forensics{fileOK: true, sideOK: true, sideSize: 0}, "-c -f"},
-		{"junk sidecar", Failure{Outcome: OutcomeMissing},
-			forensics{fileOK: true, sideOK: true, sideSize: 12}, "-c -f"},
-		{"edited", Failure{Outcome: OutcomeMismatch},
-			forensics{fileOK: true, sideOK: true, sideMod: base, fileMod: base.Add(time.Hour)}, "-c -f"},
-		{"corrupt", Failure{Outcome: OutcomeMismatch},
+			forensics{fileOK: true, sideOK: true, sideSize: 0}, "create it again"},
+		{"junk sidecar", Failure{Outcome: OutcomeMismatch},
+			forensics{fileOK: true, sideOK: true, sideSize: 12}, "recreate the sidecar"},
+		{"edited", Failure{Outcome: OutcomeMismatch, Recorded: "x"},
+			forensics{fileOK: true, sideOK: true, sideMod: base, fileMod: base.Add(time.Hour)}, "recreate the sidecar"},
+		{"corrupt", Failure{Outcome: OutcomeMismatch, Recorded: "x"},
 			forensics{fileOK: true, sideOK: true, sideMod: base, fileMod: base}, "restore"},
 		{"unreadable", Failure{Outcome: OutcomeIOError},
 			forensics{fileOK: true, fileMode: 0o000}, "permissions"},

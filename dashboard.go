@@ -334,7 +334,12 @@ func (d *Display) treeLines(h, w int) []string {
 	_, filtered := d.filter()
 	for i := 0; i < h && off+i < len(rows); i++ {
 		r := rows[off+i]
-		mark := rowCursor(d.c, off+i == sel)
+		// The selected row is highlighted rather than marked: a cursor beside
+		// the folder arrows reads as one more arrow.
+		mark := " "
+		if !d.c.on {
+			mark = rowCursor(d.c, off+i == sel)
+		}
 		arrow := " "
 		if !r.isFile {
 			arrow = "▸"
@@ -383,7 +388,15 @@ func (d *Display) treeLines(h, w int) []string {
 			name = truncVisible(name, room)
 		}
 		line := prefix + name + strings.Repeat(" ", room-visibleLen(name)) + "  " + status
-		out[i] = truncVisible(line, w)
+		line = truncVisible(line, w)
+		if off+i == sel && d.c.on {
+			style := d.c.resting
+			if d.focus.Load() == focusStream {
+				style = d.c.selected
+			}
+			line = style(padVisible(line, w))
+		}
+		out[i] = line
 	}
 	return out
 }
@@ -570,7 +583,7 @@ func (d *Display) hintText(done, paused bool, w int) string {
 	hints = append(hints, hint{"[tab] focus", "[tab]"})
 	hints = append(hints, hint{"[↑↓] " + what, "[↑↓]"})
 	if d.treeMode.Load() && d.tree != nil && d.focus.Load() == focusStream {
-		hints = append(hints, hint{"[←→] expand", "[←→]"})
+		hints = append(hints, hint{"[←→] open/close", "[←→]"})
 	}
 	if done {
 		label := "[enter] details"
@@ -881,8 +894,9 @@ func (d *Display) withMenu(out []string, h, w int) []string {
 func (d *Display) cursorRows(rows []string) (first, last int) {
 	first, last = -1, -1
 	cursor := rowCursor(d.c, true)
+	highlight, _, _ := strings.Cut(d.c.selected("|"), "|")
 	for i, row := range rows {
-		if strings.HasPrefix(row, cursor) {
+		if strings.HasPrefix(row, cursor) || highlight != "" && strings.HasPrefix(row, highlight) {
 			if first < 0 {
 				first = i
 			}
@@ -927,6 +941,10 @@ func (d *Display) filterLabel() string {
 	return statFilters[int(d.statSel.Load())%len(statFilters)].label
 }
 
+// localTime is a timestamp for a person, in the time zone of the machine. Every
+// one is the same width, so a column of them can be compared at a glance.
+func localTime(t time.Time) string { return t.Local().Format("02 Jan 2006, 15:04:05") }
+
 func (d *Display) detailPane(h, w int, f Failure) []string {
 	fo := d.forensicsFor(f)
 
@@ -937,16 +955,16 @@ func (d *Display) detailPane(h, w int, f Failure) []string {
 	add("%s", d.c.cyan(d.menuPath(f.Path)))
 	out = append(out, "")
 	if fo.fileOK {
-		add("file      %s", exactBytes(fo.fileSize))
+		add("size      %s", exactBytes(fo.fileSize))
 		if !fo.fileBirth.IsZero() {
-			add("%s  %s", padRight(fo.birthLabel, 8), fo.fileBirth.Format(time.RFC3339))
+			add("%s  %s", padRight(fo.birthLabel, 8), localTime(fo.fileBirth))
 		}
-		add("modified  %s", fo.fileMod.Format(time.RFC3339))
+		add("modified  %s", localTime(fo.fileMod))
 	} else {
 		add("file      %s", d.c.yellow("not present"))
 	}
 	if fo.sideOK {
-		add("sidecar   %s   %s", exactBytes(fo.sideSize), fo.sideMod.Format(time.RFC3339))
+		add("sidecar   %s", localTime(fo.sideMod))
 	} else {
 		add("sidecar   %s", d.c.yellow("not present"))
 	}

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -56,7 +57,7 @@ func TestFolderActionShowsFullBreakdownWithoutFilter(t *testing.T) {
 		t.Errorf("unfiltered breakdown mentions a filter:\n%s", joined)
 	}
 	all := strings.Join(buttons, " ")
-	for _, want := range []string{"Rescan 3", "Create missing 1", "Recreate 1", "Close"} {
+	for _, want := range []string{"Rescan 3", "Create 1 sidecar", "Recreate 1 sidecar", "Close"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("buttons missing %q: %s", want, all)
 		}
@@ -453,12 +454,20 @@ func placementFixture(t *testing.T) *Display {
 }
 
 func TestPromptLeavesTheSelectedRowVisible(t *testing.T) {
+	// Without color the selection is a cursor, with color a highlight.
+	for _, on := range []bool{false, true} {
+		t.Run("color="+strconv.FormatBool(on), func(t *testing.T) { checkPlacement(t, on) })
+	}
+}
+
+func checkPlacement(t *testing.T, on bool) {
 	d := placementFixture(t)
+	d.c = &colors{on: on}
 	menu := menuState{open: true, title: "a prompt", lines: []string{"one", "two", "three"},
 		buttons: []string{"Rescan", "Close"}}
 	for _, tree := range []bool{true, false} {
 		d.treeMode.Store(tree)
-		for h := len(menu.lines) + contextMenuChrome; h <= 60; h++ {
+		for h := len(menu.lines) + contextMenuChrome + 1; h <= 60; h++ {
 			for pos := 0; pos < 40; pos++ {
 				d.treeSel.Store(int32(pos))
 				d.streamOff.Store(int64(pos))
@@ -490,7 +499,7 @@ func TestPromptLeavesTheSelectedRowVisible(t *testing.T) {
 				}
 				// Against the selection, not merely somewhere in the pane.
 				below, above := top-at-(last-first), at-bottom
-				if below != 2 && above != 2 && h > len(menu.lines)+contextMenuChrome+2 {
+				if below != 2 && above != 2 && h > len(menu.lines)+contextMenuChrome+3 {
 					t.Fatalf("tree=%v h=%d pos=%d: prompt is %d below, %d above the selection:\n%s",
 						tree, h, pos, below, above, strings.Join(rows, "\n"))
 				}
@@ -503,7 +512,7 @@ func TestHealthyFileDetailsMatchTheFailureView(t *testing.T) {
 	good := sha256Hex("abc")
 	d, files := scannedFixture(t, []*string{&good})
 	joined := strings.Join(d.fileDetailLines(files[0].Path), "\n")
-	for _, want := range []string{"file      3 bytes\n", "modified  ", "sidecar   64 bytes", "result    ok"} {
+	for _, want := range []string{"size      3 bytes\n", "modified  ", "sidecar   ", "result    ok"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("details lack %q:\n%s", want, joined)
 		}
@@ -514,7 +523,7 @@ func TestLongPathDoesNotPushThePromptOutOfThePane(t *testing.T) {
 	d := placementFixture(t)
 	long := "/synthetic/" + strings.Repeat("deep/", 30) + "final-name"
 	d.renderDashboard(40, 106)
-	lines := []string{"scope: " + d.menuPath(long), "why"}
+	lines := []string{" " + d.menuPath(long), "why"}
 	if !strings.HasSuffix(lines[0], "final-name") || !d.menuFits(lines, []string{"OK"}) {
 		t.Errorf("prompt does not fit a %d cell pane: %q", d.paneW.Load(), lines[0])
 	}
@@ -983,16 +992,14 @@ func TestLastLookBeforeReplacing(t *testing.T) {
 }
 
 func TestRescanInACreateRunDoesNotExcuseALostSidecar(t *testing.T) {
-	good, wrong, junk := sha256Hex("abc"), sha256Hex("old"), "not a digest"
+	good, wrong := sha256Hex("abc"), sha256Hex("old")
 	for _, strict := range []bool{false, true} {
-		d, files := scannedFixture(t, []*string{&wrong, &junk, &good})
+		d, files := scannedFixture(t, []*string{&wrong, &good})
 		d.res.create, d.res.strict = true, strict
 		if err := os.Remove(files[0].Path + hashExt); err != nil {
 			t.Fatal(err)
 		}
-		// A create run does not count an unusable sidecar against itself, and
-		// rescanning some other file is no reason to start.
-		d.processFiles(files[2:], scopeRescan)
+		d.processFiles(files[1:], scopeRescan)
 		if d.res.status != 1 {
 			t.Fatalf("strict=%v: status %d with a mismatch outstanding", strict, d.res.status)
 		}
@@ -1040,8 +1047,81 @@ func TestRefusedActionInACreateRunIsNotClean(t *testing.T) {
 			t.Fatal(err)
 		}
 		d.processFiles(agreed, scopeCreateMissing)
-		if d.res.counts.Created != 0 || d.res.status != want {
-			t.Errorf("create, strict=%v: status %d, want %d: %+v", strict, d.res.status, want, d.res.counts)
+		if d.res.counts.Created != 0 || d.res.status != 1 {
+			t.Errorf("create, strict=%v: status %d, want 1: %+v", strict, d.res.status, d.res.counts)
+		}
+	}
+}
+
+func TestFilePromptIsAboutOneFile(t *testing.T) {
+	d, files := actionFixture(t)
+	_, _, buttons, _ := d.actionModalContent(d.scopeForPath(files[0].Path))
+	if want := []string{"Rescan", "Create sidecar", "Recreate sidecar", "Close"}; !reflect.DeepEqual(buttons, want) {
+		t.Errorf("buttons = %q, want %q", buttons, want)
+	}
+	// What cannot be done says why, about this file.
+	for i, c := range []struct {
+		act  scopeAction
+		want string
+	}{
+		{scopeCreateMissing, "already has a sidecar"}, // mismatched
+		{scopeRecreate, "no sidecar yet"},             // missing
+		{scopeRecreate, "already matches"},            // verified
+	} {
+		if got := d.noActionReason(c.act, d.scopeForPath(files[i].Path)); !strings.Contains(got, c.want) {
+			t.Errorf("file %d: %q does not say %q", i, got, c.want)
+		}
+	}
+	// A review of a printed log knows the path but has no file to act on.
+	if _, _, buttons, _ := d.actionModalContent(actionScope{path: "/synthetic/x"}); !reflect.DeepEqual(buttons, []string{"Close"}) {
+		t.Errorf("buttons without a file list = %q", buttons)
+	}
+}
+
+func TestDetailTimestampsLineUp(t *testing.T) {
+	old := time.Local
+	time.Local = time.FixedZone("elsewhere", 9*3600)
+	defer func() { time.Local = old }()
+	if got := localTime(time.Date(2026, 3, 4, 20, 5, 6, 0, time.UTC)); got != "05 Mar 2026, 05:05:06" {
+		t.Errorf("localTime = %q", got)
+	}
+	good := sha256Hex("abc")
+	d, files := scannedFixture(t, []*string{&good})
+	at := map[int]bool{}
+	n := 0
+	for _, l := range d.fileDetailLines(files[0].Path) {
+		if i := strings.Index(l, ", "); i > 0 && strings.Count(l, ":") == 2 {
+			at[i] = true
+			n++
+		}
+	}
+	if n != 3 || len(at) != 1 {
+		t.Errorf("%d timestamps at %d different columns:\n%s", n, len(at), strings.Join(d.fileDetailLines(files[0].Path), "\n"))
+	}
+}
+
+func TestAssessmentClaimsOnlyWhatItCanKnow(t *testing.T) {
+	now := time.Now()
+	at := func(file, side time.Time) forensics {
+		return forensics{fileOK: true, sideOK: true, fileMod: file, sideMod: side}
+	}
+	digest := Failure{Outcome: OutcomeMismatch, Recorded: sha256Hex("old")}
+	for name, c := range map[string]struct {
+		f    Failure
+		fo   forensics
+		want string
+	}{
+		"edited since":         {digest, at(now, now.Add(-90*time.Minute)), "modified 1h30m after"},
+		"sidecar written last": {digest, at(now.Add(-time.Hour), now), "or the sidecar was wrong from the start"},
+		"written together":     {digest, at(now, now), "or the sidecar was wrong from the start"},
+		"not a digest":         {Failure{Outcome: OutcomeMismatch}, at(now, now), "does not hold a SHA-256 digest"},
+	} {
+		got := strings.Join(assess(c.f, c.fo), "\n")
+		if !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q lacks %q", name, got, c.want)
+		}
+		if strings.Contains(got, "-c") || strings.Contains(got, "newer than") {
+			t.Errorf("%s: names a flag or an odd comparison: %q", name, got)
 		}
 	}
 }

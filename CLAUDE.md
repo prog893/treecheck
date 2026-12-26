@@ -82,7 +82,7 @@ pass by breaking another:
 | file whose contents were changed | `Mismatched` |
 | file with no sidecar | `Missing/empty` |
 | file with an empty sidecar | `Missing/empty` |
-| sidecar holding anything but a 64-character hex digest | `Missing/empty`, exit 2, none of its bytes printed |
+| sidecar holding anything but a 64-character hex digest | `Mismatched`, exit 1, none of its bytes printed |
 | file with mode `000` | `I/O errors` |
 | nested subdirectory | scanned |
 | unreadable **hidden** dir (`.Trashes`) | pruned, no error |
@@ -161,6 +161,10 @@ runs the suite on both ubuntu and macOS, and cross-builds every release target.
   (`filesFor`) feeds the count, the confirmation and the work. Recreating a
   whole folder used to rewrite the sidecars of verified files too, which
   replaces the evidence if one has rotted since the scan.
+- **The tree highlights its selection, lists mark it with `▸`.** Beside the
+  folder arrows a cursor reads as one more arrow. Colored text inside a
+  highlighted row ends in a reset, so a highlight goes through `colors.over`.
+  Without color both fall back to `▸`.
 - **A prompt leaves the row it is about on screen**, below it, else above it,
   else with the list scrolled. The position is read from the drawn cursor, not
   recomputed: a second calculation disagreed with the list and hid the row.

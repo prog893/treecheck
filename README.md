@@ -75,25 +75,26 @@ When the scan finishes the screen keeps its shape. The outcome joins the header,
 | `PgUp` `PgDn` | the same, by one screenful of that pane |
 | `g` `G` | jump to the ends |
 | `space` | show or hide the worker rows, while scanning |
-| `← →` | collapse or expand the selected folder, in the tree |
+| `←` | close the selected folder; from anything else, go to the folder that holds it |
+| `→` | open the selected folder |
 | `v` | switch between the folder tree and the log |
 | `enter` | details and actions for the selected row, once finished |
 | `p` | pause or resume the hashing, while scanning |
 | `q` | stop and exit, at any point; Ctrl-C does the same |
 
-The focused pane has a highlighted outline, and `▸` marks the row the keys point at. Picking a category in the filter limits both the log and the file list to it, so selecting `mismatched` shows only the files that matter. The hint row names what the arrows will do right now.
+The focused pane has a highlighted outline. The selected row is highlighted in the tree and marked with `▸` elsewhere. Picking a category in the filter limits both the log and the file list to it, so selecting `mismatched` shows only the files that matter. The hint row names what the arrows will do right now.
 
 Pause exists because a long verify saturates the device it is reading, which is a problem when that device is also the one an edit is playing back from. It takes effect part-way through a file. Paused time is left out of the estimate, and the throughput reading falls to zero while paused.
 
 ### Actions
 
-`Enter` on a file, or on a folder for everything under it, offers three actions. Each button states how many files it applies to.
+`Enter` on a file, or on a folder for everything under it, offers three actions. For a folder each button states how many files it applies to.
 
 | action | does |
 |---|---|
 | `Rescan` | verify the files again; never writes, whatever flags the run used |
-| `Create missing` | write a sidecar for files that have none or an empty one |
-| `Recreate` | replace sidecars that do not match their file, or do not hold a digest, after two confirmations |
+| `Create sidecar` | write a sidecar for files that have none or an empty one |
+| `Recreate sidecar` | replace sidecars that do not match their file, or do not hold a digest, after two confirmations |
 
 An action can be canceled part-way: files already processed keep their new result. A rescan covers the files the scan found, so files added since need a new run. The exit status reflects the results as they stand on leaving.
 
@@ -101,8 +102,8 @@ An action can be canceled part-way: files already processed keep their new resul
 
 A mismatch on its own does not say whether the data decayed or somebody edited the file, and those call for opposite responses: restore from a backup, or record a new sidecar. The file details separate them by timestamp:
 
-- **Contents changed and the file's mtime moved past its sidecar's.** The file was rewritten, which is what an edit, a re-encode or a restore looks like. If the change was intended, re-create the sidecar with `-c -f`.
-- **Contents changed and the mtime did not.** Nothing rewrote the file through the filesystem. That is what corruption looks like.
+- **Contents changed and the file's mtime moved past its sidecar's.** The file was rewritten, which is what an edit, a re-encode or a restore looks like. If the change was intended, recreate the sidecar.
+- **Contents changed and the mtime did not.** Nothing rewrote the file through the filesystem. Either it was corrupted, or the sidecar was wrong from the start. Only a known-good copy can tell which.
 
 An unreadable file is sorted the same way: mode `000` is a permissions problem, while a file that is readable by permission and still fails to read points at the device. Each reading is stated as evidence and its likely meaning, never as a verdict, because an mtime can be preserved on purpose (`rsync -t`, a restore from an archive).
 
@@ -139,21 +140,21 @@ Each line is an outcome in a fixed column, then the path. The tokens are `ok`, `
 
 `Mismatched` and `I/O errors` are each followed by the files behind them, capped at twenty per category. `Missing/empty` gets no such list: on a fresh tree it is every file, and the fix is `-c` rather than a name.
 
-Control bytes in a filename are replaced with `?` for display. A name is untrusted input, and one carrying terminal escapes could otherwise rewrite the report about itself. The same goes for a sidecar's contents: anything that is not a 64-character hex digest is treated as no sidecar, and none of its bytes are printed.
+Control bytes in a filename are replaced with `?` for display. A name is untrusted input, and one carrying terminal escapes could otherwise rewrite the report about itself. The same goes for a sidecar's contents: anything that is not a 64-character hex digest is a mismatch, and none of its bytes are printed.
 
 Each outcome is counted separately, because they mean very different things:
 
 | Line | Meaning |
 |---|---|
 | **Verified** | The file still hashes to what was recorded |
-| **Mismatched** | The contents changed. This is the number that matters |
-| **Missing/empty** | No usable sidecar: absent, empty, or not holding a SHA-256 digest. Run with `-c` to record one |
+| **Mismatched** | The contents changed, or the sidecar does not hold a SHA-256 digest. This is the number that matters |
+| **Missing/empty** | The sidecar is absent or empty. Run with `-c` to record one |
 | **Not verified** | Create mode with `-n`: a sidecar was written but never read back |
 | **I/O errors** | The file or its sidecar could not be read, or the sidecar could not be written |
 
 For a sidecar that already existed, `Verified` means the file was read and hashed and the result matched, and the line reads `ok`. For one this run just created, the line reads `created`, and it counts as `Verified` only when the sidecar was read back and matched the digest written to it. Under `-c -n` nothing is read back, so those files count as `Not verified` instead. Creation reads each file once.
 
-`Mismatched` and `I/O errors` are deliberately distinct. A mismatch means the bytes changed. An I/O error means the drive would not hand them over, which points at the hardware rather than at the data.
+`Mismatched` and `I/O errors` are deliberately distinct. A mismatch means the bytes are not the ones recorded. An I/O error means the drive would not hand them over, which points at the hardware rather than at the data.
 
 ## Exit status
 
@@ -168,7 +169,7 @@ The exit status is the same whether or not the output is a terminal.
 
 Ctrl-C (or `q`) stops the scan rather than abandoning it, and an interrupted run never reports the clean verdict. A `Not reached` line accounts for the files the run never got to.
 
-Status 1 means the run could not confirm your data is intact. That covers three different situations: contents that changed, files the drive would not return, and a tree that could not be fully walked. Only the first is evidence of corruption, so read the counters rather than the exit code alone when diagnosing.
+Status 1 means the run could not confirm your data is intact. That covers three different situations: contents that do not match their sidecar, files the drive would not return, and a tree that could not be fully walked. Only the first is evidence of corruption, so read the counters rather than the exit code alone when diagnosing.
 
 ```bash
 treecheck /Volumes/Media > /dev/null && echo "all good"

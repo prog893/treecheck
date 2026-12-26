@@ -32,7 +32,7 @@ KEYS (on a terminal, unless --log):
   tab             Move focus between the log, the filter and the file list
   up, down, j, k  Scroll or select in the focused pane (PgUp, PgDn, g, G too)
   space           Show or hide the worker rows while scanning
-  left, right     Collapse or expand a folder in tree view
+  left, right     Close a folder or go to its parent, open a folder
   enter           Details and actions for the selected row, once finished
   p               Pause or resume the hashing
   v               Toggle between tree and log views

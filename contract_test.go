@@ -51,8 +51,8 @@ func TestOutcomeCategories(t *testing.T) {
 	for _, tc := range []struct{ counter, want string }{
 		{"Scanned", "7 files"},
 		{"Verified", "2"},      // good.bin, sub/nested.bin
-		{"Mismatched", "1"},    // bad.bin
-		{"Missing/empty", "3"}, // nosidecar, emptysc, junksc
+		{"Mismatched", "2"},    // bad.bin, junksc
+		{"Missing/empty", "2"}, // nosidecar, emptysc
 		{"I/O errors", "1"},    // noperm.bin
 	} {
 		if got := r.counter(t, tc.counter); !strings.HasPrefix(got, tc.want) {
@@ -72,7 +72,7 @@ func TestVerdictTokens(t *testing.T) {
 		"bad.bin":        TokenMismatch,
 		"nosidecar.bin":  TokenMissing,
 		"emptysc.bin":    TokenMissing,
-		"junksc.bin":     TokenMissing,
+		"junksc.bin":     TokenMismatch,
 		"noperm.bin":     TokenIOError,
 		"sub/nested.bin": TokenOK,
 	}
@@ -254,7 +254,7 @@ func TestCreateOnlyNeverCountsAsVerified(t *testing.T) {
 }
 
 // TestSidecarMustBeADigest treats sidecar contents as untrusted input. Anything
-// that is not 64 hex characters is unusable, and none of its bytes may reach
+// that is not 64 hex characters is a mismatch, and none of its bytes may reach
 // the terminal: a sidecar carrying ESC could otherwise rewrite the report.
 func TestSidecarMustBeADigest(t *testing.T) {
 	for _, body := range []string{
@@ -270,11 +270,18 @@ func TestSidecarMustBeADigest(t *testing.T) {
 				sidecars: map[string]string{"a.bin": body},
 			}.build(t)
 			r := runCLI(t, root)
-			if got := r.counter(t, "Missing/empty"); got != "1" {
-				t.Errorf("Missing/empty = %s, want 1", got)
+			if got := r.counter(t, "Mismatched"); !strings.HasPrefix(got, "1 ") {
+				t.Errorf("Mismatched = %s, want 1", got)
 			}
-			if r.code != 2 {
-				t.Errorf("exit = %d, want 2", r.code)
+			if r.code != 1 {
+				t.Errorf("exit = %d, want 1", r.code)
+			}
+			// Creating leaves it alone and still reports it.
+			if c := runCLI(t, "-c", root); c.code != 1 {
+				t.Errorf("create run: exit = %d, want 1", c.code)
+			}
+			if got, err := os.ReadFile(filepath.Join(root, "a.bin"+hashExt)); err != nil || string(got) != body {
+				t.Errorf("create run changed the sidecar: %q, %v", got, err)
 			}
 			if strings.Contains(r.stdout, "\x1b[31m") {
 				t.Error("sidecar bytes reached the terminal as escapes")
@@ -369,11 +376,11 @@ func TestOversizedSidecarIsNotRead(t *testing.T) {
 		sidecars: map[string]string{"a.bin": strings.Repeat("a", maxSidecarBytes+1)},
 	}.build(t)
 	r := runCLI(t, root)
-	if got := r.counter(t, "Missing/empty"); got != "1" {
-		t.Errorf("Missing/empty = %s, want 1", got)
+	if got := r.counter(t, "Mismatched"); !strings.HasPrefix(got, "1 ") {
+		t.Errorf("Mismatched = %s, want 1", got)
 	}
-	if r.code != 2 {
-		t.Errorf("exit = %d, want 2", r.code)
+	if r.code != 1 {
+		t.Errorf("exit = %d, want 1", r.code)
 	}
 	if !strings.Contains(r.stdout, "does not hold a SHA-256 digest") {
 		t.Errorf("an oversized sidecar should read as not a digest:\n%s", r.stdout)

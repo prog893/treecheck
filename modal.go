@@ -63,9 +63,9 @@ func modalRows(rows, cols int, c *colors, title string, lines []string, buttons 
 		// Too short for the frame. The selected button stays in view, since
 		// Enter presses it whether or not it can be seen.
 		selected := buttonRows[0]
-		for _, row := range buttonRows {
+		for i, row := range modalButtonRows(buttons, nil, sel, w-4) {
 			if strings.Contains(row, cursorMark) {
-				selected = row
+				selected = buttonRows[i]
 			}
 		}
 		text := fitLines(wrapLines(all, w-4), rows-1)
@@ -151,18 +151,18 @@ func modalButtonRows(buttons []string, c *colors, sel, w int) []string {
 	return rows
 }
 
-// modalButtonRow renders the buttons as "[ label ]" groups, each after one cell
-// that holds the cursor for the selected one. Color alone would leave every
-// button looking the same under NO_COLOR, including Yes and No.
+// modalButtonRow renders the buttons as "[ label ]" groups, each after a blank
+// cell. The selected one is highlighted. Without color the cell in front of it
+// holds the cursor instead, or Yes and No would look the same.
 func modalButtonRow(buttons []string, c *colors, sel int) string {
 	parts := make([]string, len(buttons))
 	for i, label := range buttons {
-		part := "[ " + label + " ]"
-		lead := " "
+		lead, part := " ", "[ "+label+" ]"
 		if i == sel {
-			lead = cursorMark
-			if c != nil {
-				lead, part = c.cyan(lead), c.cyan(part)
+			if c != nil && c.on {
+				part = c.selected(part)
+			} else {
+				lead = cursorMark
 			}
 		}
 		parts[i] = lead + part
@@ -191,7 +191,9 @@ func menuBox(c *colors, w int, title string, lines []string, buttons []string, s
 	// A blank row between the reading and the buttons: without it the last
 	// line of evidence and the actions read as one cramped block.
 	box = append(box, boxRowFocus(w, "", c, false))
-	box = append(box, boxRowFocus(w, " "+modalButtonRow(buttons, c, sel)+" ", c, false))
+	for _, row := range modalButtonRows(buttons, c, sel, w-4) {
+		box = append(box, boxRowFocus(w, " "+row+" ", c, false))
+	}
 	return append(box, hrule(bBL, bBR, w, "", nil))
 }
 
@@ -258,12 +260,16 @@ type modalRenderer func(sel int) []string
 // selected button index. Enter never dismisses: a modal that opens with Enter
 // and closes with Enter needs a second Enter to get back to where it started.
 //
+// selected is the button that starts out selected. When that is not the first,
+// the first is something to be careful with, and the letter shortcuts that
+// would press a button are ignored: only moving to it and Enter do.
+//
 // Closing cancel ends the wait with choiceInterrupted. A live prompt is redrawn
 // on every read timeout, for content that changes while it is open.
 //
 // The caller owns the screen lifecycle: this function only draws frames and
 // never enters or leaves the alternate buffer.
-func askModalCustom(sc *Screen, buttons []string, render modalRenderer, live bool, cancel <-chan struct{}) int {
+func askModalCustom(sc *Screen, buttons []string, selected int, render modalRenderer, live bool, cancel <-chan struct{}) int {
 	if sc == nil {
 		return choiceDismissed
 	}
@@ -278,7 +284,7 @@ func askModalCustom(sc *Screen, buttons []string, render modalRenderer, live boo
 	if canceled() {
 		return choiceInterrupted
 	}
-	sel := 0
+	sel := selected
 	sc.Draw(render(sel))
 
 	tty, err := os.OpenFile("/dev/tty", os.O_RDONLY, 0)
@@ -342,6 +348,9 @@ func askModalCustom(sc *Screen, buttons []string, render modalRenderer, live boo
 			}
 			raw := append([]byte(nil), pending[:used]...)
 			pending = pending[used:]
+			if selected != 0 && len(raw) == 1 && strings.ContainsRune("yYoO", rune(raw[0])) {
+				continue
+			}
 			switch act := modalAction(k, raw); act {
 			case modalCancel:
 				return choiceDismissed
@@ -367,7 +376,7 @@ func askModalCustom(sc *Screen, buttons []string, render modalRenderer, live boo
 // the wait with choiceInterrupted, so a pre-scan prompt can be interrupted
 // without leaving raw mode behind.
 func askModalCancel(sc *Screen, c *colors, title string, lines []string, buttons []string, cancel <-chan struct{}) int {
-	return askModalCustom(sc, buttons, func(sel int) []string {
+	return askModalCustom(sc, buttons, 0, func(sel int) []string {
 		return modalRows(sc.rows, sc.cols, c, title, lines, buttons, sel)
 	}, false, cancel)
 }

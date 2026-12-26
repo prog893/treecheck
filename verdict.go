@@ -55,7 +55,7 @@ type Verdict struct {
 	Err                error
 	Recorded, Computed string
 
-	// What a file without a usable sidecar looked like, so a later action can
+	// What a file without a recorded digest looked like, so a later action can
 	// tell whether it is still that file.
 	fileState, sideState diskState
 

@@ -98,33 +98,29 @@ func assess(f Failure, fo forensics) []string {
 		if !fo.fileOK || !fo.sideOK {
 			return []string{"the file or its sidecar has gone since the scan"}
 		}
-		// Compared with a tolerance, not for equality. Timestamps carry
-		// sub-second precision, so a file written microseconds before its
-		// sidecar is not "newer" in any sense a reader cares about, and
-		// reporting it as "0s newer" is worse than saying nothing.
-		const tol = time.Second
-		gap := fo.fileMod.Sub(fo.sideMod)
-		switch {
-		case gap > tol:
+		if f.Recorded == "" {
+			return []string{
+				"the sidecar does not hold a SHA-256 digest, so the file cannot match it",
+				"once the file is known to be good, recreate the sidecar",
+			}
+		}
+		// With a tolerance, since a file written a moment before its sidecar
+		// is not newer in any sense a reader cares about.
+		if gap := fo.fileMod.Sub(fo.sideMod); gap > time.Second {
 			return []string{
 				fmt.Sprintf("the file was modified %s after its sidecar was written",
-					gap.Round(time.Second)),
-				"consistent with an edit, a re-encode or a restore, rather than with decay",
-				"if the change was intended, re-create the sidecar with -c -f",
+					fmtDur(int64(gap.Round(time.Second).Seconds()))),
+				"that looks like an edit, a re-encode or a restore, not corruption",
+				"if the change was intended, recreate the sidecar",
 			}
-		case gap < -tol:
-			return []string{
-				fmt.Sprintf("the sidecar is %s newer than the file",
-					(-gap).Round(time.Second)),
-				"the contents changed without the file being rewritten",
-				"treat as corruption unless the timestamp was preserved deliberately",
-			}
-		default:
-			return []string{
-				"the file's contents changed but its timestamp did not",
-				"nothing rewrote this file through the filesystem",
-				"this is what corruption looks like: restore from a known-good copy",
-			}
+		}
+		// The other way round is the normal order: the sidecar is written after
+		// the file. Which of the two is wrong cannot be told from here.
+		return []string{
+			"the file has not been modified since its sidecar was written",
+			"either its contents changed silently, which is corruption,",
+			"or the sidecar was wrong from the start",
+			"compare with a known-good copy, then restore the file or recreate the sidecar",
 		}
 	case OutcomeIOError:
 		if len(f.Detail) > 0 && strings.HasPrefix(f.Detail[0], "sidecar") {
@@ -161,24 +157,10 @@ func assess(f Failure, fo forensics) []string {
 		}
 		return []string{"the read failed for a reason this tool could not narrow down"}
 	case OutcomeMissing:
-		switch {
-		case !fo.sideOK:
-			return []string{
-				"no sidecar exists for this file",
-				"nothing is known to be wrong with it; create one with -c",
-			}
-		case fo.sideSize == 0:
-			return []string{
-				"the sidecar exists but is empty",
-				"a write that did not complete; re-create it with -c -f",
-			}
-		default:
-			return []string{
-				"the sidecar holds something that is not a SHA-256 digest",
-				fmt.Sprintf("%d bytes, refused rather than compared", fo.sideSize),
-				"re-create it with -c -f once the file is known to be good",
-			}
+		if fo.sideOK {
+			return []string{"the sidecar is empty: writing it probably did not complete", "create it again"}
 		}
+		return []string{"no sidecar exists for this file", "nothing is known to be wrong with it, so create one"}
 	}
 	return nil
 }
@@ -333,8 +315,10 @@ func readKeys(d *Display) key {
 				d.ToggleView()
 			case keyEnter:
 				return keyEnter
-			case keyLeft, keyRight:
-				d.ToggleFolder()
+			case keyLeft:
+				d.TreeLeft()
+			case keyRight:
+				d.TreeRight()
 			}
 		}
 	}

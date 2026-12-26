@@ -16,8 +16,9 @@ import (
 
 const hashExt = ".sha256"
 
-// detailNotDigest marks a sidecar that exists but holds something unusable. It
-// counts as missing, yet creating never replaces it: only an overwrite does.
+// detailNotDigest marks a sidecar that holds something other than a digest. The
+// file cannot match it, so it counts as a mismatch, and like any mismatch it
+// is only ever replaced on request. An empty sidecar counts as missing.
 const detailNotDigest = "sidecar does not hold a SHA-256 digest"
 
 var (
@@ -172,7 +173,7 @@ type checkOpts struct {
 // terminal, which is what lets the same function serve a pipe and a live view.
 func checkFile(ctx context.Context, f File, opts checkOpts, buf []byte, prog progressFn, gate *pauseGate) Verdict {
 	v := checkPath(ctx, f, opts, buf, prog, gate)
-	if v.Outcome == OutcomeMissing {
+	if v.Recorded == "" && (v.Outcome == OutcomeMissing || v.Outcome == OutcomeMismatch) {
 		v.fileState, v.sideState = stateOf(f.Path), stateOf(f.Path+hashExt)
 	}
 	return v
@@ -192,7 +193,7 @@ func checkPath(ctx context.Context, f File, opts checkOpts, buf []byte, prog pro
 		case os.IsNotExist(err):
 			v.Token, v.Outcome = TokenMissing, OutcomeMissing
 		case errors.Is(err, errSidecarTooBig):
-			v.Token, v.Outcome = TokenMissing, OutcomeMissing
+			v.Token, v.Outcome = TokenMismatch, OutcomeMismatch
 			v.Detail = []string{detailNotDigest}
 		default:
 			v.Token, v.Outcome = TokenIOError, OutcomeIOError
@@ -207,7 +208,7 @@ func checkPath(ctx context.Context, f File, opts checkOpts, buf []byte, prog pro
 		return v
 	}
 	if !isSHA256(stored) {
-		v.Token, v.Outcome = TokenMissing, OutcomeMissing
+		v.Token, v.Outcome = TokenMismatch, OutcomeMismatch
 		v.Detail = []string{detailNotDigest}
 		return v
 	}
@@ -251,10 +252,10 @@ func stateOf(path string) diskState {
 // stillApplies reports whether the file and sidecar are still the ones the
 // verdict described. An action covers what was on screen: a sidecar corrected
 // since, or a file replaced since, is not what was agreed to. A mismatch is
-// compared by digest. A file without a usable sidecar was never hashed, so
+// compared by digest. A file without a recorded digest was never hashed, so
 // there is only its state on disk to go by.
 func stillApplies(was *Verdict, path, sidecar, current string) bool {
-	if was.Outcome == OutcomeMissing {
+	if was.Recorded == "" {
 		// Read again as well: a digest that arrived while the scan was looking
 		// is part of the recorded state, and is still not to be overwritten.
 		if body, err := readSidecar(sidecar); err == nil && isSHA256(body) {
@@ -334,7 +335,7 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 			hadSidecar = true
 			switch {
 			case stored != "" && !isSHA256(stored):
-				v.Token, v.Outcome = TokenMissing, OutcomeMissing
+				v.Token, v.Outcome = TokenMismatch, OutcomeMismatch
 				v.Detail = []string{detailNotDigest}
 				return v
 			case stored != "" && opts.noVerify:
@@ -362,7 +363,7 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 				return v
 			}
 		} else if errors.Is(err, errSidecarTooBig) {
-			v.Token, v.Outcome = TokenMissing, OutcomeMissing
+			v.Token, v.Outcome = TokenMismatch, OutcomeMismatch
 			v.Detail = []string{detailNotDigest}
 			return v
 		} else if errors.Is(err, errSidecarNotRegular) {
@@ -433,19 +434,19 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 			// A sidecar whose contents are now present but unusable is not
 			// ours to replace, even if it was empty at the first read.
 			if err == nil && body != "" {
-				v.Token, v.Outcome = TokenMissing, OutcomeMissing
+				v.Token, v.Outcome = TokenMismatch, OutcomeMismatch
 				v.Detail = []string{detailNotDigest}
 				return v
 			}
 			if errors.Is(err, errSidecarTooBig) {
-				v.Token, v.Outcome = TokenMissing, OutcomeMissing
+				v.Token, v.Outcome = TokenMismatch, OutcomeMismatch
 				v.Detail = []string{detailNotDigest}
 				return v
 			}
 			// A sidecar that appeared during hashing is not ours to replace.
 			if !hadSidecar && err == nil {
 				v.Token, v.Outcome = TokenMissing, OutcomeMissing
-				v.Detail = []string{detailNotDigest}
+				v.Detail = []string{"sidecar is empty"}
 				return v
 			}
 		}

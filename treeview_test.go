@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -310,18 +311,18 @@ func TestFolderArrowsRequireTreeFocus(t *testing.T) {
 	d.treeSel.Store(1)
 
 	d.focus.Store(focusStats)
-	d.ToggleFolder()
+	d.TreeRight()
 	if d.treeRows()[1].expanded {
 		t.Fatal("folder expanded while filter pane had focus")
 	}
 	d.focus.Store(focusStream)
 	d.treeMode.Store(false)
-	d.ToggleFolder()
+	d.TreeRight()
 	if d.treeRows()[1].expanded {
 		t.Fatal("folder expanded while log view was active")
 	}
 	d.treeMode.Store(true)
-	d.ToggleFolder()
+	d.TreeRight()
 	if !d.treeRows()[1].expanded {
 		t.Error("folder did not expand while tree pane had focus")
 	}
@@ -403,5 +404,104 @@ func TestLongRootsWithOneNameStayDistinct(t *testing.T) {
 	joined := strings.Join(d.treeLines(6, 60), "\n")
 	if !strings.Contains(joined, "one/data") || !strings.Contains(joined, "two/data") {
 		t.Errorf("roots cannot be told apart:\n%s", joined)
+	}
+}
+
+func TestLeftGoesToTheParentBeforeClosingIt(t *testing.T) {
+	d, _ := syntheticTree(t)
+	at := func() (string, bool) {
+		row, _ := d.selectedTreeRow()
+		return row.name, row.expanded
+	}
+	sel := func(name string) {
+		t.Helper()
+		for i, r := range d.treeRows() {
+			if r.name == name {
+				d.treeSel.Store(int32(i))
+				return
+			}
+		}
+		t.Fatalf("no row %q", name)
+	}
+	sel("setA")
+	d.TreeRight()
+	sel("group1")
+	d.TreeRight()
+	d.TreeRight() // opening an open folder does not close it
+	if _, open := at(); !open {
+		t.Fatal("right closed the folder")
+	}
+	sel("f2.bin")
+	for i, want := range []struct {
+		name string
+		open bool
+	}{
+		{"group1", true},  // from a file to its folder, still open
+		{"group1", false}, // which then closes
+		{"setA", true},    // from a closed folder to the one above
+		{"setA", false},
+	} {
+		d.TreeLeft()
+		if name, open := at(); name != want.name || open != want.open {
+			t.Fatalf("left %d: at %s, open=%v, want %s, open=%v", i+1, name, open, want.name, want.open)
+		}
+	}
+	d.TreeLeft()
+	d.TreeLeft()
+	root, _ := at()
+	d.TreeLeft() // nothing above the root
+	if name, _ := at(); name != root {
+		t.Errorf("left moved off the root to %s", name)
+	}
+}
+
+func TestSelectedTreeRowIsHighlightedNotMarked(t *testing.T) {
+	d, _ := syntheticTree(t)
+	d.c = &colors{on: true}
+	d.treeSel.Store(1)
+	rows := d.treeLines(6, 60)
+	if !strings.HasPrefix(rows[1], "\033[7m") || visibleLen(rows[1]) != 60 {
+		t.Errorf("selected row is not highlighted across the pane: %q", rows[1])
+	}
+	// A color inside the row must not end the highlight.
+	if strings.Contains(strings.TrimSuffix(rows[1], "\033[0m"), "\033[0m") || strings.Contains(rows[1], "\033[0;3") {
+		t.Errorf("highlight stops part-way: %q", rows[1])
+	}
+	if strings.Contains(rows[0], "\033[7m") {
+		t.Errorf("another row is highlighted: %q", rows[0])
+	}
+	d.focus.Store(focusBand)
+	if rows := d.treeLines(6, 60); strings.HasPrefix(rows[1], "\033[7m") || !strings.HasPrefix(rows[1], "\033[100m") {
+		t.Errorf("a pane without focus looks as if it had it: %q", rows[1])
+	}
+	d.c = &colors{}
+	if rows := d.treeLines(6, 60); !strings.HasPrefix(rows[1], cursorMark) {
+		t.Errorf("without color nothing marks the selection: %q", rows[1])
+	}
+}
+
+func TestHighlightSurvivesColorsInsideIt(t *testing.T) {
+	c := &colors{on: true}
+	got := c.selected("a" + c.red("b") + "c" + c.dim("d") + "e")
+	// Every piece of text has to be reached with the highlight still on.
+	on := false
+	for _, part := range regexp.MustCompile("(\033\\[[0-9;]*m)|([a-e])").FindAllString(got, -1) {
+		if len(part) == 1 {
+			if !on {
+				t.Errorf("%q is outside the highlight: %q", part, got)
+			}
+			continue
+		}
+		for _, code := range strings.Split(strings.Trim(part, "\033[m"), ";") {
+			switch code {
+			case "0":
+				on = false
+			case "7":
+				on = true
+			}
+		}
+	}
+	if on {
+		t.Errorf("the highlight is left on: %q", got)
 	}
 }

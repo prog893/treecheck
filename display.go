@@ -660,18 +660,42 @@ func (d *Display) selectedLogPath() string {
 	return g.path
 }
 
-// ToggleFolder expands or collapses the selected directory.
-func (d *Display) ToggleFolder() {
-	if d.focus.Load() != focusStream || !d.treeMode.Load() {
+// TreeRight opens the selected folder.
+func (d *Display) TreeRight() {
+	if row, ok := d.focusedTreeRow(); ok && !row.isFile && !row.expanded {
+		d.tree.toggle(row.path)
+		d.repaint()
+	}
+}
+
+// TreeLeft closes the selected folder if it is open. From anything else it goes
+// to the folder that holds it, without closing that one yet.
+func (d *Display) TreeLeft() {
+	row, ok := d.focusedTreeRow()
+	if !ok {
+		return
+	}
+	if !row.isFile && row.expanded {
+		d.tree.toggle(row.path)
+		d.repaint()
 		return
 	}
 	rows := d.treeRows()
-	sel := int(d.treeSel.Load())
-	if sel < 0 || sel >= len(rows) || rows[sel].isFile {
-		return
+	for i := minInt(int(d.treeSel.Load()), len(rows)-1); i >= 0; i-- {
+		if rows[i].depth < row.depth {
+			d.treeSel.Store(int32(i))
+			d.repaint()
+			return
+		}
 	}
-	d.tree.toggle(rows[sel].path)
-	d.repaint()
+}
+
+// focusedTreeRow is the selected row while the arrow keys belong to the tree.
+func (d *Display) focusedTreeRow() (treeRow, bool) {
+	if d.focus.Load() != focusStream || !d.treeMode.Load() || d.tree == nil {
+		return treeRow{}, false
+	}
+	return d.selectedTreeRow()
 }
 
 // refreshResults recomputes every reading from the current verdicts.

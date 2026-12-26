@@ -42,7 +42,7 @@ func confirmChoice(out *os.File, c *colors, title string, lines func(rows int) [
 		}
 	}()
 
-	choice := askModalCustom(sc, buttons, func(sel int) []string {
+	choice := askModalCustom(sc, buttons, 0, func(sel int) []string {
 		return modalRows(sc.rows, sc.cols, c, title, lines(sc.rows), buttons, sel)
 	}, false, cancel)
 	close(quit)

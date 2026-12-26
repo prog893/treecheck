@@ -79,10 +79,9 @@ func (d *Display) filesFor(s actionScope, act scopeAction) []File {
 		if !ok {
 			continue
 		}
-		unusable := v.Outcome == OutcomeMissing && len(v.Detail) > 0 && v.Detail[0] == detailNotDigest
 		switch {
-		case act == scopeCreateMissing && v.Outcome == OutcomeMissing && !unusable,
-			act == scopeRecreate && (v.Outcome == OutcomeMismatch || unusable):
+		case act == scopeCreateMissing && v.Outcome == OutcomeMissing,
+			act == scopeRecreate && v.Outcome == OutcomeMismatch:
 			f.Prior = &v
 			files = append(files, f)
 		}
@@ -100,11 +99,19 @@ func (d *Display) actionModalContent(s actionScope) (title string, lines, button
 		title = "file details"
 		lines = d.fileDetailLines(s.path)
 	}
-	buttons = []string{
-		fmt.Sprintf("Rescan %d", len(d.filesFor(s, scopeRescan))),
-		fmt.Sprintf("Create missing %d", len(d.filesFor(s, scopeCreateMissing))),
-		fmt.Sprintf("Recreate %d", len(d.filesFor(s, scopeRecreate))),
-		"Close",
+	switch {
+	case len(s.files) == 0:
+		// A review of a printed log has no file list to act on.
+		return title, lines, []string{"Close"}, []scopeAction{scopeClose}
+	case s.folder:
+		buttons = []string{
+			fmt.Sprintf("Rescan %d", len(s.files)),
+			"Create " + sidecarCount(len(d.filesFor(s, scopeCreateMissing))),
+			"Recreate " + sidecarCount(len(d.filesFor(s, scopeRecreate))),
+			"Close",
+		}
+	default:
+		buttons = []string{"Rescan", "Create sidecar", "Recreate sidecar", "Close"}
 	}
 	acts = []scopeAction{scopeRescan, scopeCreateMissing, scopeRecreate, scopeClose}
 	return title, lines, buttons, acts
@@ -148,7 +155,7 @@ func (d *Display) openSelectedDetails() {
 		return
 	}
 	title, lines, buttons, acts := d.actionModalContent(scope)
-	choice := d.ask(title, lines, buttons)
+	choice := d.ask(title, "", lines, buttons, 0)
 	if choice < 0 || choice >= len(acts) {
 		d.repaint()
 		return
@@ -255,7 +262,7 @@ func (d *Display) processFiles(files []File, act scopeAction) {
 			scopeCreateMissing: "creating sidecars",
 			scopeRecreate:      "recreating sidecars",
 		}[act]
-		switch d.prompt(title, p.lines, []string{"Cancel"}, true, finished) {
+		switch d.prompt(title, "", p.lines, []string{"Cancel"}, 0, true, finished) {
 		case choiceInterrupted, choiceUnavailable:
 			// Finished, or nobody could be asked: neither is a cancellation.
 		default:
@@ -279,51 +286,67 @@ func (d *Display) processFiles(files []File, act scopeAction) {
 }
 
 func (d *Display) noActionModal(act scopeAction, s actionScope) {
-	var why string
-	switch act {
-	case scopeCreateMissing:
-		why = "no file in this scope is missing a sidecar"
-	case scopeRecreate:
-		why = "no sidecar in this scope is wrong"
-	default:
-		why = "there are no files in this scope"
+	_ = d.ask("nothing to do", d.menuPath(s.path), []string{d.noActionReason(act, s)}, []string{"OK"}, 0)
+}
+
+func (d *Display) noActionReason(act scopeAction, s actionScope) string {
+	if s.folder {
+		if act == scopeCreateMissing {
+			return "No file in this folder is missing a sidecar."
+		}
+		return "No sidecar in this folder is wrong."
 	}
-	_ = d.ask("nothing to do",
-		[]string{"scope: " + d.menuPath(s.path), why, "No files were changed."}, []string{"OK"})
+	d.mu.Lock()
+	v, ok := d.verdicts[s.path]
+	d.mu.Unlock()
+	switch {
+	case ok && v.Outcome == OutcomeMissing:
+		return "This file has no sidecar yet. Create one instead."
+	case ok && v.Outcome == OutcomeOK && act == scopeRecreate:
+		return "The sidecar already matches this file."
+	case ok && (v.Outcome == OutcomeOK || v.Outcome == OutcomeMismatch):
+		return "This file already has a sidecar."
+	}
+	return "This file has not been checked. Rescan it first."
 }
 
 const (
 	contextMenuMaxCols = 110
 
-	// Borders, the blank rows inside the box, the buttons, and a blank row
-	// above and below it.
-	contextMenuChrome = 7
+	// Borders, the blank rows inside the box, and a blank row above and below
+	// it. The buttons come on top.
+	contextMenuChrome = 6
 )
 
 // ask presents a question about the selected row and waits for the answer.
-func (d *Display) ask(title string, lines, buttons []string) int {
-	return d.prompt(title, func() []string { return lines }, buttons, false, d.quit)
+// about names that row, for a prompt that has to cover it. selected is the
+// button that starts out selected.
+func (d *Display) ask(title, about string, lines, buttons []string, selected int) int {
+	return d.prompt(title, about, func() []string { return lines }, buttons, selected, false, d.quit)
 }
 
 // prompt draws inside the left pane when all of it fits there, and as a
 // fullscreen modal when it does not. Every level of a prompt uses this, so a
 // confirmation cannot hide the screen that led to it. The choice is made per
 // frame, since the terminal can be resized while the prompt is open.
-func (d *Display) prompt(title string, lines func() []string, buttons []string, live bool, cancel <-chan struct{}) int {
+func (d *Display) prompt(title, about string, lines func() []string, buttons []string, selected int, live bool, cancel <-chan struct{}) int {
 	sc := d.Screen()
 	if sc == nil {
 		return choiceDismissed
 	}
-	choice := askModalCustom(sc, buttons, func(sel int) []string {
+	choice := askModalCustom(sc, buttons, selected, func(sel int) []string {
 		text := lines()
 		d.setMenu(menuState{
 			open: true, title: title, lines: text, buttons: buttons, sel: sel,
 		})
 		frame := d.renderDashboard(sc.rows, sc.cols)
-		if !d.menuFits(text, buttons) {
-			return modalRows(sc.rows, sc.cols, d.c, title, text, buttons, sel)
+		if d.menuFits(text, buttons) {
+			return frame
 		}
-		return frame
+		if about != "" {
+			text = append([]string{about, ""}, text...)
+		}
+		return modalRows(sc.rows, sc.cols, d.c, title, text, buttons, sel)
 	}, live, cancel)
 	d.clearMenu()
 	d.repaint()
@@ -333,36 +356,26 @@ func (d *Display) prompt(title string, lines func() []string, buttons []string, 
 // menuFits reports whether the left pane can show the whole prompt. Anything
 // cut off would be evidence or a button the reader does not know is missing.
 func (d *Display) menuFits(lines, buttons []string) bool {
-	w := visibleLen(modalButtonRow(buttons, nil, 0))
+	w := int(d.paneW.Load())
+	need := 0
 	for _, line := range lines {
-		w = maxInt(w, visibleLen(line))
+		need = maxInt(need, visibleLen(line))
 	}
-	return int(d.paneW.Load()) >= w+4 && int(d.paneH.Load()) >= len(lines)+contextMenuChrome
+	for i := range buttons {
+		need = maxInt(need, visibleLen(modalButtonRow(buttons[i:i+1], nil, -1)))
+	}
+	rows := modalButtonRows(buttons, nil, 0, menuWidth(w, "", lines, buttons)-4)
+	return w >= need+4 && int(d.paneH.Load()) >= len(lines)+contextMenuChrome+len(rows)
 }
 
 func menuWidth(cols int, title string, lines, buttons []string) int {
 	w := 44
 	for _, line := range lines {
-		if n := visibleLen(line) + 4; n > w {
-			w = n
-		}
+		w = maxInt(w, visibleLen(line)+4)
 	}
-	if n := visibleLen(modalButtonRow(buttons, nil, 0)) + 4; n > w {
-		w = n
-	}
-	if n := visibleLen(title) + 6; n > w {
-		w = n
-	}
-	if cols < w {
-		w = cols
-	}
-	if w > contextMenuMaxCols {
-		w = contextMenuMaxCols
-	}
-	if w < 2 {
-		w = 2
-	}
-	return w
+	w = maxInt(w, visibleLen(modalButtonRow(buttons, nil, 0))+4)
+	w = maxInt(w, visibleLen(title)+6)
+	return maxInt(minInt(minInt(w, cols), contextMenuMaxCols), 2)
 }
 
 // menuPath shortens a path from the front: the end names the file or folder
@@ -370,39 +383,36 @@ func menuWidth(cols int, title string, lines, buttons []string) int {
 // It is cut to the pane where that leaves something readable, so a long path
 // does not push the prompt out of the pane and over the row it is about.
 func (d *Display) menuPath(path string) string {
-	const label = 7 // "scope: "
 	w := 72
-	if room := int(d.paneW.Load()) - 4 - label; room >= 40 && room < w {
+	if room := int(d.paneW.Load()) - 5; room >= 40 && room < w {
 		w = room
 	}
 	return tailRunes(displayPath(path), w)
 }
 
-func fileCount(n int) string {
-	if n == 1 {
-		return "1 file"
+func fileCount(n int) string    { return counted(n, "file") }
+func sidecarCount(n int) string { return counted(n, "sidecar") }
+
+func counted(n int, what string) string {
+	if n != 1 {
+		what += "s"
 	}
-	return fmt.Sprintf("%d files", n)
+	return fmt.Sprintf("%d %s", n, what)
 }
 
-// confirmRecreate asks twice, each time defaulting to No. Recreating replaces
+// confirmRecreate asks twice, each time with No selected. Recreating replaces
 // the only record of what a file hashed to, so one confirmation is not enough.
 func (d *Display) confirmRecreate(s actionScope, n int) bool {
-	scope := "scope: " + d.menuPath(s.path)
-	first := d.ask("recreate sidecars?",
-		[]string{
-			scope,
-			fmt.Sprintf("This overwrites the sidecars of %s.", fileCount(n)),
-			"Only continue when the files are known to be good.",
-		}, []string{"No", "Yes, continue"})
-	if first != 1 {
-		return false
+	overwrites, good := "This overwrites the digest recorded for this file.", "Only continue if the file is known to be good."
+	gone := "The old digest will be gone."
+	if s.folder {
+		gone = "The old digests will be gone."
+		overwrites = fmt.Sprintf("This overwrites %s in this folder.", sidecarCount(n))
+		good = "Only continue if the files are known to be good."
 	}
-	second := d.ask("final confirmation",
-		[]string{
-			scope,
-			fmt.Sprintf("The recorded digests of %s will be replaced.", fileCount(n)),
-			"This cannot be undone.",
-		}, []string{"No", "Yes, recreate"})
-	return second == 1
+	about := d.menuPath(s.path)
+	return d.ask("recreate sidecar?", about, []string{overwrites, good},
+		[]string{"Yes, continue", "No"}, 1) == 0 &&
+		d.ask("final confirmation", about, []string{gone + " This cannot be undone."},
+			[]string{"Yes, recreate", "No"}, 1) == 0
 }
