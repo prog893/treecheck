@@ -82,7 +82,7 @@ pass by breaking another:
 | file whose contents were changed | `Mismatched` |
 | file with no sidecar | `Missing/empty` |
 | file with an empty sidecar | `Missing/empty` |
-| sidecar holding anything but a 64-character hex digest | `Mismatched`, exit 1, none of its bytes printed |
+| sidecar holding anything but a 64-character hex digest | `Mismatched`, exit 1, none of its bytes printed; only whitespace counts as empty |
 | file with mode `000` | `I/O errors` |
 | nested subdirectory | scanned |
 | unreadable **hidden** dir (`.Trashes`) | pruned, no error |

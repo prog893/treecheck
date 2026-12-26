@@ -314,6 +314,11 @@ func mayReplace(before []byte, force bool, prior *Verdict) error {
 	return nil
 }
 
+// mayCreate reports whether an absent sidecar may be created. An action that
+// was confirmed as a replacement has nothing to replace then, and creating a
+// file would get in the way of whoever is putting the old one back.
+func mayCreate(prior *Verdict) bool { return prior == nil || prior.Outcome != OutcomeMismatch }
+
 // previousDigest is the detail line that keeps a replaced digest in view when
 // replacing it went wrong. It may exist nowhere else by then.
 const previousDigest = "previous  "
@@ -470,6 +475,12 @@ func createPath(ctx context.Context, f File, sidecar string, opts checkOpts, buf
 			return v
 		}
 	} else if os.IsNotExist(err) {
+		if !mayCreate(f.Prior) {
+			v.Token, v.Outcome = TokenIOError, OutcomeIOError
+			v.Detail = []string{"sidecar could not be written"}
+			v.Err = errSidecarChanged
+			return withPrevious(v, []byte(f.Prior.Recorded))
+		}
 		fresh = true
 	} else {
 		v.Token, v.Outcome = TokenIOError, OutcomeIOError

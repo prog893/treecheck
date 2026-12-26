@@ -365,7 +365,20 @@ func (d *Display) menuFits(lines, buttons []string) bool {
 		need = maxInt(need, visibleLen(modalButtonRow(buttons[i:i+1], nil, -1)))
 	}
 	rows := modalButtonRows(buttons, nil, 0, menuWidth(w, "", lines, buttons)-4)
-	return w >= need+4 && int(d.paneH.Load()) >= len(lines)+contextMenuChrome+len(rows)
+	return w >= need+4 && int(d.paneH.Load()) >= len(lines)+contextMenuChrome+len(rows)+d.selectionExtra()
+}
+
+// selectionExtra is how many rows the selection takes beyond the first. A log
+// verdict can span several, and all of them stay in view beside a prompt.
+func (d *Display) selectionExtra() int {
+	if d.focus.Load() != focusStream || d.treeMode.Load() && d.tree != nil {
+		return 0
+	}
+	g, _, ok := d.selectedLogGroup()
+	if !ok {
+		return 0
+	}
+	return g.end - g.start - 1
 }
 
 func menuWidth(cols int, title string, lines, buttons []string) int {

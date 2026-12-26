@@ -508,6 +508,40 @@ func checkPlacement(t *testing.T, on bool) {
 	}
 }
 
+func TestPromptMakesRoomForAWholeLogVerdict(t *testing.T) {
+	d := placementFixture(t)
+	d.treeMode.Store(false)
+	d.streamOff.Store(int64(len(d.logGroups()) - 1)) // the first, of three lines
+	lines, buttons := []string{"one", "two", "three"}, []string{"Rescan", "Close"}
+	d.setMenu(menuState{open: true, title: "a prompt", lines: lines, buttons: buttons})
+	fitted := 0
+	for rows := 16; rows <= 50; rows++ {
+		d.renderDashboard(rows, 120)
+		if !d.menuFits(lines, buttons) {
+			continue
+		}
+		fitted++
+		first, last := d.cursorRows(d.leftPane(int(d.paneH.Load()), int(d.paneW.Load()), true))
+		if last-first != 2 {
+			t.Errorf("%d rows: the prompt leaves %d of 3 selected lines", rows, last-first+1)
+		}
+	}
+	if fitted == 0 {
+		t.Fatal("the prompt never fits")
+	}
+}
+
+func TestReplacementNeverCreates(t *testing.T) {
+	for want, prior := range map[bool]*Verdict{true: {Outcome: OutcomeMissing}, false: {Outcome: OutcomeMismatch}} {
+		if got := mayCreate(prior); got != want {
+			t.Errorf("mayCreate(%+v) = %v", prior, got)
+		}
+	}
+	if !mayCreate(nil) {
+		t.Error("a run from the command line cannot create")
+	}
+}
+
 func TestHealthyFileDetailsMatchTheFailureView(t *testing.T) {
 	good := sha256Hex("abc")
 	d, files := scannedFixture(t, []*string{&good})
