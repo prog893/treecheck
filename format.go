@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -28,6 +29,38 @@ func displayPath(p string) string {
 		}
 	}
 	return b.String()
+}
+
+// samePath reports whether two spellings name the same file. Paths that differ
+// only by symlinked ancestors are equivalent and must not produce a second
+// "checked" line in the verdict stream.
+func samePath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	// A relative operand and its absolute checked path name one file.
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA == nil {
+		a = absA
+	}
+	if errB == nil {
+		b = absB
+	}
+	if errA == nil && errB == nil && filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	// When the working directory has been removed, Abs cannot normalize a
+	// relative spelling. An absolute checked path is still comparable.
+	ra, err := filepath.EvalSymlinks(a)
+	if err != nil {
+		return false
+	}
+	rb, err := filepath.EvalSymlinks(b)
+	if err != nil {
+		return false
+	}
+	return filepath.Clean(ra) == filepath.Clean(rb)
 }
 
 // humanBytes renders a byte count to one decimal place in binary units. The
@@ -59,45 +92,70 @@ func fmtDur(seconds int64) string {
 	}
 }
 
-// truncRunes cuts to a rune count, never mid-rune, and marks the cut. The tail
-// of a path is where the filename is, so an over-long path keeps its end.
+// truncRunes cuts to a width in cells, never mid-rune, and marks the cut.
 func truncRunes(s string, w int) string {
 	if w <= 0 {
 		return ""
 	}
-	if utf8.RuneCountInString(s) <= w {
+	if textCells(s) <= w {
 		return s
 	}
-	r := []rune(s)
 	if w <= 3 {
-		return string(r[:w])
+		return headCells(s, w)
 	}
-	return string(r[:w-1]) + "…"
+	return headCells(s, w-1) + "…"
 }
 
+// tailRunes is truncRunes keeping the end instead. The tail of a path is where
+// the file name is.
 func tailRunes(s string, w int) string {
 	if w <= 0 {
 		return ""
 	}
-	r := []rune(s)
-	if len(r) <= w {
+	if textCells(s) <= w {
 		return s
 	}
 	if w <= 3 {
-		return string(r[len(r)-w:])
+		return tailCells(s, w)
 	}
-	return "…" + string(r[len(r)-w+1:])
+	return "…" + tailCells(s, w-1)
+}
+
+func headCells(s string, w int) string {
+	n := 0
+	for i, r := range s {
+		if n += runeCells(r); n > w {
+			return s[:i]
+		}
+	}
+	return s
+}
+
+func tailCells(s string, w int) string {
+	r := []rune(s)
+	n, start := 0, len(r)
+	for i := len(r) - 1; i >= 0; i-- {
+		c := runeCells(r[i])
+		if n+c > w {
+			break
+		}
+		n += c
+		if c > 0 {
+			start = i // never at a mark, which belongs to the rune before it
+		}
+	}
+	return string(r[start:])
 }
 
 func padRight(s string, w int) string {
-	n := utf8.RuneCountInString(s)
+	n := textCells(s)
 	if n >= w {
 		return s
 	}
 	return s + strings.Repeat(" ", w-n)
 }
 
-// visibleLen counts printable cells, skipping ANSI escape sequences.
+// visibleLen counts terminal cells, skipping ANSI escape sequences.
 //
 // Truncating a colored row by raw rune count cuts inside an escape sequence or
 // discards the tail of a row that was never too wide to begin with: the escapes
@@ -114,7 +172,7 @@ func visibleLen(s string) int {
 		case r == 0x1b:
 			inEsc = true
 		default:
-			n++
+			n += runeCells(r)
 		}
 	}
 	return n
@@ -143,17 +201,56 @@ func truncVisible(s string, w int) string {
 			inEsc, sawEsc = true, true
 			b.WriteRune(r)
 		default:
-			if n >= w {
+			if n+runeCells(r) > w {
 				if sawEsc {
 					b.WriteString("\033[0m")
 				}
 				return b.String()
 			}
 			b.WriteRune(r)
-			n++
+			n += runeCells(r)
 		}
 	}
 	return b.String()
+}
+
+// wrapVisible breaks a line into pieces of at most w cells. A style that is
+// open at a break is closed there and opened again on the next piece.
+func wrapVisible(s string, w int) []string {
+	if w <= 0 || visibleLen(s) <= w {
+		return []string{s}
+	}
+	var out []string
+	var b strings.Builder
+	var esc, style string
+	n := 0
+	for _, r := range s {
+		switch {
+		case esc != "" || r == 0x1b:
+			esc += string(r)
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+				b.WriteString(esc)
+				style = esc
+				if esc == "\033[0m" {
+					style = ""
+				}
+				esc = ""
+			}
+		default:
+			if c := runeCells(r); c > 0 && n > 0 && n+c > w {
+				if style != "" {
+					b.WriteString("\033[0m")
+				}
+				out = append(out, b.String())
+				b.Reset()
+				b.WriteString(style)
+				n = 0
+			}
+			b.WriteRune(r)
+			n += runeCells(r)
+		}
+	}
+	return append(out, b.String())
 }
 
 // padVisible pads to a visible width, ignoring escape sequences.

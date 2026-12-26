@@ -141,6 +141,12 @@ func watchKey(d *Display, k key, quit func()) bool {
 		d.ToggleExpanded()
 	case keyFocus:
 		d.CycleFocus()
+	case keyView:
+		d.ToggleView()
+	case keyLeft:
+		d.TreeLeft()
+	case keyRight:
+		d.TreeRight()
 	case keyUp:
 		d.Scroll(-1)
 	case keyDown:

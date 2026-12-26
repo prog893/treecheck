@@ -21,6 +21,10 @@ pinned by the golden files described under Testing.
 | `screen.go` | the alternate-screen double buffer |
 | `keys.go`, `termios_*.go` | raw terminal input, per-platform ioctl names |
 | `review.go` | per-file evidence, the results loop, key decoding |
+| `actions.go` | details prompts and scoped rescan, create and recreate |
+| `modal.go`, `confirm.go` | prompts, and the pre-scan questions |
+| `tree.go` | the folder tree's tallies and rows |
+| `roots.go` | root resolution, deduplication and folding |
 | `pause.go` | the pause gate |
 
 ## What this tool promises
@@ -78,7 +82,7 @@ pass by breaking another:
 | file whose contents were changed | `Mismatched` |
 | file with no sidecar | `Missing/empty` |
 | file with an empty sidecar | `Missing/empty` |
-| sidecar holding anything but a 64-character hex digest | `Missing/empty`, exit 2, none of its bytes printed |
+| sidecar holding anything but a 64-character hex digest | `Mismatched`, exit 1, none of its bytes printed; only whitespace counts as empty |
 | file with mode `000` | `I/O errors` |
 | nested subdirectory | scanned |
 | unreadable **hidden** dir (`.Trashes`) | pruned, no error |
@@ -136,9 +140,10 @@ runs the suite on both ubuntu and macOS, and cross-builds every release target.
 - **The full-screen view has no SIGWINCH handler.** It asks the terminal for
   its size every frame. A cached size drew the frame at the startup geometry
   forever.
-- **Measure text by visible cells, never `len()`.** Escape sequences occupy no
-  cells, and `↑` is three bytes. Use `visibleLen`, `truncVisible`,
-  `padVisible`, and index titles by rune.
+- **Measure text by terminal cells, never `len()` or rune count.** Escape
+  sequences occupy no cells, `↑` is three bytes, a kanji takes two cells, and a
+  decomposed kana from a macOS volume is two runes in one place. Use
+  `visibleLen`, `truncVisible`, `padVisible`, `textCells`.
 - **One write per frame, rows diffed against the previous frame.** A write per
   row lets the terminal paint a partial frame, which reads as flicker.
 - **Panes do not share borders.** A shared segment cannot show which of two
@@ -152,6 +157,34 @@ runs the suite on both ubuntu and macOS, and cross-builds every release target.
   not a sidecar and is never printed.
 - **Hidden entries are pruned, not filtered**, so the walk never descends into
   `.Trashes` and friends. The named root is never pruned, however it is named.
+- **An action must process exactly the files its button counts.** One list
+  (`filesFor`) feeds the count, the confirmation and the work. Recreating a
+  whole folder used to rewrite the sidecars of verified files too, which
+  replaces the evidence if one has rotted since the scan.
+- **The tree highlights its selection, lists mark it with `▸`.** Beside the
+  folder arrows a cursor reads as one more arrow. Colored text inside a
+  highlighted row ends in a reset, so a highlight goes through `colors.over`.
+  Without color both fall back to `▸`.
+- **A prompt leaves the row it is about on screen**, below it, else above it,
+  else with the list scrolled. The position is read from the drawn cursor, not
+  recomputed: a second calculation disagreed with the list and hid the row.
+- **A rescan never inherits `-f`, `-c` or `-n`.** After a `-c -f` run it
+  overwrote wrong sidecars with no confirmation.
+- **`filepath.Abs` does not name the directory a relative operand opens.** It
+  starts from `PWD` and cleans `..` as text, so inside a linked directory
+  `treecheck ..` verified the link's parent and reported it clean. Resolve
+  operands with `absoluteOperand`; the plan is checked against `os.Stat` of
+  the operand itself.
+- **Verdicts are stored by the path they are printed with**, so that path must
+  be unique and must open the file it names. Two roots that cleaned to one
+  spelling let an intact file hide a corrupt one after an action.
+- **A directory that has been listed costs two descriptors on Darwin**, and
+  walks run in parallel. `maxHeldDirs` and `maxWalks` together bound them.
+- **A small write can stop part-way** at a quota or a file-size limit, and
+  `os.File.WriteAt` then returns 0 whatever landed. A restore that trusted the
+  count did nothing. `writeDigest` never truncates first, puts the old bytes
+  back, and reads the file to see whether that worked. A fake file hid this;
+  the test that found it lowers `RLIMIT_FSIZE` on a real one.
 - **Enforce a rule once.** `--max-depth` was checked by the directory prune and
   again per file; either alone was correct, so a test could not tell when one
   of them rotted.

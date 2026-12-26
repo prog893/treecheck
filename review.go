@@ -3,6 +3,9 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -12,6 +15,8 @@ import (
 // screen is to go through them.
 type Failure struct {
 	Path               string
+	CheckPath          string
+	CheckedDiffers     bool
 	Token              string
 	Outcome            Outcome
 	Detail             []string
@@ -28,6 +33,8 @@ type forensics struct {
 	fileSize   int64
 	fileMode   os.FileMode
 	fileMod    time.Time
+	fileBirth  time.Time
+	birthLabel string
 	sideOK     bool
 	sideSize   int64
 	sideMod    time.Time
@@ -39,11 +46,16 @@ type forensics struct {
 
 func gather(f Failure) forensics {
 	var fo forensics
-	side := f.Path + hashExt
+	target := f.CheckPath
+	if target == "" {
+		target = f.Path
+	}
+	side := target + hashExt
 
-	if fi, err := os.Lstat(f.Path); err == nil {
+	if fi, err := os.Lstat(target); err == nil {
 		fo.fileOK = true
 		fo.fileSize, fo.fileMode, fo.fileMod = fi.Size(), fi.Mode(), fi.ModTime()
+		fo.fileBirth, fo.birthLabel = fileBirth(fi)
 	} else {
 		fo.fileErr = err
 	}
@@ -86,37 +98,47 @@ func assess(f Failure, fo forensics) []string {
 		if !fo.fileOK || !fo.sideOK {
 			return []string{"the file or its sidecar has gone since the scan"}
 		}
-		// Compared with a tolerance, not for equality. Timestamps carry
-		// sub-second precision, so a file written microseconds before its
-		// sidecar is not "newer" in any sense a reader cares about, and
-		// reporting it as "0s newer" is worse than saying nothing.
-		const tol = time.Second
-		gap := fo.fileMod.Sub(fo.sideMod)
-		switch {
-		case gap > tol:
+		if f.Recorded == "" {
 			return []string{
-				fmt.Sprintf("the file was modified %s after its sidecar was written",
-					gap.Round(time.Second)),
-				"consistent with an edit, a re-encode or a restore, rather than with decay",
-				"if the change was intended, re-create the sidecar with -c -f",
-			}
-		case gap < -tol:
-			return []string{
-				fmt.Sprintf("the sidecar is %s newer than the file",
-					(-gap).Round(time.Second)),
-				"the contents changed without the file being rewritten",
-				"treat as corruption unless the timestamp was preserved deliberately",
-			}
-		default:
-			return []string{
-				"the file's contents changed but its timestamp did not",
-				"nothing rewrote this file through the filesystem",
-				"this is what corruption looks like: restore from a known-good copy",
+				"the sidecar does not hold a SHA-256 digest, so the file cannot match it",
+				"once the file is known to be good, recreate the sidecar",
 			}
 		}
+		// With a tolerance, since a file written a moment before its sidecar
+		// is not newer in any sense a reader cares about.
+		if gap := fo.fileMod.Sub(fo.sideMod); gap > time.Second {
+			return []string{
+				fmt.Sprintf("the file was modified %s after its sidecar was written",
+					fmtDur(int64(gap.Round(time.Second).Seconds()))),
+				"that looks like an edit, a re-encode or a restore, not corruption",
+				"if the change was intended, recreate the sidecar",
+			}
+		}
+		// The other way round is the normal order: the sidecar is written after
+		// the file. Which of the two is wrong cannot be told from here.
+		return []string{
+			"the file has not been modified since its sidecar was written",
+			"either its contents changed silently, which is corruption,",
+			"or the sidecar was wrong from the start",
+			"compare with a known-good copy, then restore the file or recreate the sidecar",
+		}
 	case OutcomeIOError:
+		if len(f.Detail) > 0 && strings.HasPrefix(f.Detail[0], "sidecar") {
+			lines := []string{f.Detail[0]}
+			if f.Err != nil {
+				lines = append(lines, reason(f.Err))
+			}
+			lines = append(lines, "a problem with the sidecar, not a reading of the file")
+			for _, l := range f.Detail[1:] {
+				// The previous digest has a row of its own.
+				if !strings.HasPrefix(l, previousDigest) {
+					lines = append(lines, l)
+				}
+			}
+			return lines
+		}
 		if fo.fileErr != nil {
-			return []string{"the file could not be examined: " + fo.fileErr.Error()}
+			return []string{"the file could not be examined: " + reason(fo.fileErr)}
 		}
 		if !fo.fileOK {
 			return []string{"the file is gone"}
@@ -129,54 +151,87 @@ func assess(f Failure, fo forensics) []string {
 		}
 		if f.Err != nil {
 			return []string{
-				"the read failed: " + f.Err.Error(),
+				"the read failed: " + reason(f.Err),
 				"readable by permission but not in fact readable: suspect the device",
 			}
 		}
 		return []string{"the read failed for a reason this tool could not narrow down"}
 	case OutcomeMissing:
-		switch {
-		case !fo.sideOK:
-			return []string{
-				"no sidecar exists for this file",
-				"nothing is known to be wrong with it; create one with -c",
-			}
-		case fo.sideSize == 0:
-			return []string{
-				"the sidecar exists but is empty",
-				"a write that did not complete; re-create it with -c -f",
-			}
-		default:
-			return []string{
-				"the sidecar holds something that is not a SHA-256 digest",
-				fmt.Sprintf("%d bytes, refused rather than compared", fo.sideSize),
-				"re-create it with -c -f once the file is known to be good",
-			}
+		if fo.sideOK {
+			return []string{"the sidecar is empty: writing it probably did not complete", "create it again"}
 		}
+		return []string{"no sidecar exists for this file", "nothing is known to be wrong with it, so create one"}
 	}
 	return nil
 }
 
+// reason is what went wrong without the path, which the details already show
+// and which is long enough to push the reason itself out of sight.
+func reason(err error) string {
+	if pe, ok := err.(*os.PathError); ok {
+		err = pe.Err
+	}
+	return displayPath(err.Error())
+}
+
 // results is everything the view needs to describe a finished run.
 type results struct {
-	counts  *Counters
-	root    string
-	mode    string
-	elapsed int64
-	status  int
+	counts     *Counters
+	roots      []string
+	mode       string
+	elapsed    int64
+	status     int
+	walkFailed bool
+	strict     bool
+	create     bool
 }
 
 // runResults keeps the live view on screen and turns it into the results view,
 // then waits. The frame does not change shape: the same panes carry problems
 // and evidence instead of workers and a stream, so nothing the reader was
-// looking at moves at the moment they have something to act on.
-func runResults(d *Display, res results) {
+// looking at moves at the moment they have something to act on. It returns the
+// exit status of the results as they stand when the view is left.
+func runResults(d *Display, res results) int {
 	// Wrapped, not "defer d.Screen().Leave()": the receiver of a deferred
 	// method call is evaluated when the defer is registered, which is before
 	// ShowResults has created the screen. That captured nil every time.
 	defer func() { d.Screen().Leave() }()
+	defer d.quitOnSignal()()
 	d.ShowResults(res)
-	readKeys(d)
+	d.resultsLoop()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.res.status
+}
+
+// resultsLoop alternates between browsing and the prompts Enter opens, so only
+// one of them ever reads the terminal.
+func (d *Display) resultsLoop() {
+	for readKeys(d) == keyEnter {
+		d.openSelectedDetails()
+	}
+}
+
+// quitOnSignal makes an interrupt leave the results view the way q does. With
+// the default disposition the process died where it stood, leaving the
+// alternate screen up and possibly a sidecar half written.
+func (d *Display) quitOnSignal() (stop func()) {
+	quit := make(chan struct{})
+	sigc := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	signal.Notify(sigc, syscall.SIGINT, syscall.SIGTERM)
+	d.quit = quit
+	go func() {
+		select {
+		case <-sigc:
+			close(quit)
+		case <-done:
+		}
+	}()
+	return func() {
+		signal.Stop(sigc)
+		close(done)
+	}
 }
 
 // runReviewStandalone shows the same results view for a run that printed its
@@ -184,47 +239,62 @@ func runResults(d *Display, res results) {
 func runReviewStandalone(out *os.File, c *colors, jobs int, res results) {
 	rows, cols := terminalSize(out)
 	d := NewDisplay(NewRenderer(out), c, jobs, res.counts.Scanned, 0,
-		res.root, res.mode, true)
+		res.roots, res.mode, true)
 	d.screen = NewScreen(out, rows, cols)
 	d.screen.Enter()
 	defer d.screen.Leave()
+	defer d.quitOnSignal()()
 	d.ShowResults(res)
-	readKeys(d)
+	d.resultsLoop()
 }
 
-// readKeys owns the terminal for the results view and returns when asked to
-// quit. A blocking read is right here: nothing else is happening, so there is
-// no reason to wake up and redraw a screen that cannot have changed.
-func readKeys(d *Display) {
-	restore, ok := rawMode(d.r.out)
+// readKeys owns the terminal until quit or Enter. Enter returns ownership so
+// the caller can open a modal without competing terminal readers. Timed reads
+// keep resize notifications responsive.
+func readKeys(d *Display) key {
+	tty, err := os.OpenFile("/dev/tty", os.O_RDONLY, 0)
+	if err != nil {
+		return keyQuit
+	}
+	defer tty.Close()
+
+	restore, ok := rawModeTimed(tty, 1)
 	if !ok {
-		return
+		return keyQuit
 	}
 	defer restore()
 
-	tty, err := os.OpenFile("/dev/tty", os.O_RDONLY, 0)
-	if err != nil {
-		return
-	}
-	defer tty.Close()
+	winch := make(chan os.Signal, 1)
+	signal.Notify(winch, syscall.SIGWINCH)
+	defer signal.Stop(winch)
 
 	fd := int(tty.Fd())
 	buf := make([]byte, 64)
 	var pending []byte
 	for {
+		select {
+		case <-d.quit:
+			return keyQuit
+		case <-winch:
+			d.repaint()
+		default:
+		}
 		n, err := syscall.Read(fd, buf)
 		if err == syscall.EINTR {
 			continue
 		}
-		if err != nil || n <= 0 {
-			return
+		if err != nil {
+			return keyQuit
+		}
+		if n == 0 {
+			continue
 		}
 		var keys []key
 		keys, pending = decodeKeys(append(pending, buf[:n]...))
 		for _, k := range keys {
 			switch k {
 			case keyQuit:
-				return
+				return keyQuit
 			case keyUp:
 				d.Scroll(-1)
 			case keyDown:
@@ -241,9 +311,38 @@ func readKeys(d *Display) {
 				d.ToggleExpanded()
 			case keyFocus:
 				d.CycleFocus()
+			case keyView:
+				d.ToggleView()
+			case keyEnter:
+				return keyEnter
+			case keyLeft:
+				d.TreeLeft()
+			case keyRight:
+				d.TreeRight()
 			}
 		}
 	}
+}
+
+type scopeAction int
+
+const (
+	scopeRescan scopeAction = iota
+	scopeCreateMissing
+	scopeRecreate
+	scopeClose
+)
+
+func (d *Display) filesUnder(path string) []File {
+	files := make([]File, 0)
+	for _, f := range d.files {
+		rel, err := filepath.Rel(path, f.Path)
+		if err == nil && rel != ".." && !filepath.IsAbs(rel) &&
+			!strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			files = append(files, f)
+		}
+	}
+	return files
 }
 
 type key int
@@ -260,6 +359,10 @@ const (
 	keyPause
 	keyBand
 	keyFocus
+	keyView
+	keyLeft
+	keyRight
+	keyEnter
 )
 
 // decodeKeys consumes every complete key in buf and returns what is left: an
@@ -314,6 +417,10 @@ func decodeOne(buf []byte) (key, int) {
 		return keyUp, 3
 	case 'B':
 		return keyDown, 3
+	case 'C':
+		return keyRight, 3
+	case 'D':
+		return keyLeft, 3
 	case 'H':
 		return keyHome, 3
 	case 'F':
@@ -334,6 +441,8 @@ func decodeOne(buf []byte) (key, int) {
 
 func decodeByte(b byte) key {
 	switch b {
+	case '\r', '\n':
+		return keyEnter
 	case 'k':
 		return keyUp
 	case 'j':
@@ -344,6 +453,8 @@ func decodeByte(b byte) key {
 		return keyEnd
 	case 'p', 'P':
 		return keyPause
+	case 'v', 'V':
+		return keyView
 	case ' ':
 		return keyBand
 	case '\t':

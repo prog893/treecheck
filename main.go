@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -25,7 +24,7 @@ import (
 var version = "2.0.0"
 
 type options struct {
-	dir      string
+	dirs     []string
 	create   bool
 	force    bool
 	noVerify bool
@@ -44,10 +43,10 @@ type options struct {
 }
 
 func usage(w *os.File) {
-	fmt.Fprint(w, `Usage: treecheck [OPTIONS] <directory>
+	_, _ = fmt.Fprint(w, `Usage: treecheck [OPTIONS] <directory> [directory...]
 
-Walks <directory> and checks every file against its .sha256 sidecar,
-reporting anything whose contents no longer match. Recursive by default.
+Walks every named directory and checks each file against its .sha256
+sidecar, reporting anything whose contents no longer match. Recursive by default.
 Never modifies, moves or deletes your data.
 
 OPTIONS:
@@ -76,23 +75,27 @@ KEYS (on a terminal, unless --log):
   tab             Move focus between the log, the filter and the file list
   up, down, j, k  Scroll or select in the focused pane (PgUp, PgDn, g, G too)
   space           Show or hide the worker rows while scanning
+  left, right     Close a folder or go to its parent, open a folder
+  enter           Details and actions for the selected row, once finished
   p               Pause or resume the hashing
+  v               Toggle between tree and log views
   q               Stop and exit
 
 EXAMPLES:
-  treecheck /Volumes/Media                   Verify the whole tree
-  treecheck -c /Volumes/Media                Create missing sidecars, verify rest
-  treecheck -cn /Volumes/Media               Create only, skip verification
-  treecheck --no-recurse /Volumes/Media      Top level only
-  treecheck -e "temp,cache" /Volumes/Media   Skip those directories
-  treecheck --strict /Volumes/Media          Missing sidecars are failures too
+  treecheck /data/vol1                       Verify the whole tree
+  treecheck -c /data/vol1                    Create missing sidecars, verify rest
+  treecheck -cn /data/vol1                   Create only, skip verification
+  treecheck --no-recurse /data/vol1          Top level only
+  treecheck -e "temp,cache" /data/vol1       Skip those directories
+  treecheck --strict /data/vol1              Missing sidecars are failures too
+  treecheck /data/vol1 /data/vol2            Check two roots in one view
 `)
 }
 
 func parseArgs(argv []string, stdout, stderr *os.File) (*options, int) {
 	o := &options{jobs: -1}
 	fail := func(format string, args ...any) {
-		fmt.Fprintf(stderr, "ERROR: "+format+"\n", args...)
+		fmt.Fprintf(stderr, "ERROR: %s\n", displayPath(fmt.Sprintf(format, args...)))
 	}
 	i := 0
 	needInt := func(flag string) (int, bool) {
@@ -181,12 +184,10 @@ func parseArgs(argv []string, stdout, stderr *os.File) (*options, int) {
 				}
 			}
 		default:
-			// The reference takes the last positional rather than refusing a
-			// second one, and reports whichever it ended up with.
-			o.dir = a
+			o.dirs = append(o.dirs, a)
 		}
 	}
-	if o.dir == "" {
+	if len(o.dirs) == 0 {
 		fail("No directory specified")
 		usage(stdout)
 		return nil, 1
@@ -198,10 +199,12 @@ func parseArgs(argv []string, stdout, stderr *os.File) (*options, int) {
 		fmt.Fprintln(stdout, "Nothing to do: verify mode with skip-verify flag")
 		return nil, 0
 	}
-	fi, err := os.Stat(o.dir)
-	if err != nil || !fi.IsDir() {
-		fail("Directory not found: %s", o.dir)
-		return nil, 1
+	for _, d := range o.dirs {
+		fi, err := os.Stat(d)
+		if err != nil || !fi.IsDir() {
+			fail("Directory not found: %s", d)
+			return nil, 1
+		}
 	}
 	if o.jobs < 1 {
 		o.jobs = defaultJobs()
@@ -239,17 +242,6 @@ func defaultJobs() int {
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
-// absDir is the target as an absolute path, for display. The full-screen view
-// replaces the shell prompt, so a relative path loses the directory it was
-// relative to, and "./" names nothing at all. Verdict lines keep the path as
-// given: they are the same bytes a pipe receives.
-func absDir(dir string) string {
-	if abs, err := filepath.Abs(dir); err == nil {
-		return abs
-	}
-	return dir
-}
-
 func run(argv []string, stdout, stderr *os.File) int {
 	o, code := parseArgs(argv, stdout, stderr)
 	if o == nil {
@@ -257,7 +249,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 	}
 
 	fail := func(format string, args ...any) {
-		fmt.Fprintf(stderr, "ERROR: "+format+"\n", args...)
+		fmt.Fprintf(stderr, "ERROR: %s\n", displayPath(fmt.Sprintf(format, args...)))
 	}
 	tty := isTerminal(stdout)
 
@@ -294,7 +286,158 @@ func run(argv []string, stdout, stderr *os.File) int {
 	if o.maxDepth > 0 {
 		scope = fmt.Sprintf("Depth: %d", o.maxDepth)
 	}
-	out("Mode: %s | Dir: %s | %s\n", mode, displayPath(o.dir), scope)
+
+	// Set by a signal at any point, including while a prompt owns the
+	// terminal. An interrupt takes precedence over an affirmative answer.
+	var interrupted atomic.Bool
+
+	// Planning and walking form one loop. A retry replans from the command
+	// line so it cannot inherit a fold or a directory identity decided before
+	// a walk failed.
+	var roots []rootSpec
+	var rootNames []string
+	var walkRes []walkResult
+	var planned []rootSpec
+	walkFailed := false
+	for {
+		roots = resolveRoots(o.dirs)
+		for _, r := range roots {
+			if r.err != nil {
+				fail("could not resolve %s: %v", displayPath(r.given), r.err)
+				return 1
+			}
+		}
+		// A retry is authorized against the operands as they stood when the
+		// prompt was shown. If any of them changed while the prompt was open,
+		// the authorization no longer applies to the new directories.
+		if planned != nil {
+			prev := make(map[string]rootSpec, len(planned))
+			for _, r := range planned {
+				prev[r.given] = r
+			}
+			if len(prev) != len(roots) {
+				fail("root set changed while Retry was pending")
+				return 1
+			}
+			for _, r := range roots {
+				p, ok := prev[r.given]
+				if !ok || p.resolved != r.resolved || p.info == nil || r.info == nil ||
+					!os.SameFile(p.info, r.info) {
+					fail("%s changed while Retry was pending", displayPath(r.given))
+					return 1
+				}
+			}
+		}
+		planned = roots
+		var nested []rootSpec
+		roots, nested = foldRoots(roots, o.exclude, o.maxDepth, o.noDefaultExcludes)
+		if len(nested) > 0 {
+			folds := make([]foldPair, 0, len(nested))
+			for _, d := range nested {
+				keeper := ""
+				for _, k := range roots {
+					if walkCovers(k.resolved, d.resolved,
+						o.exclude, o.maxDepth, o.noDefaultExcludes) {
+						keeper = k.given
+						break
+					}
+				}
+				if keeper == "" && len(roots) > 0 {
+					keeper = roots[0].given
+				}
+				folds = append(folds, foldPair{keep: keeper, drop: d.given})
+			}
+			if fullScreen {
+				choice := confirmChoice(stdout, c, "nested roots",
+					func(rows int) []string { return foldLines(folds, rows) },
+					[]string{"OK", "Cancel"}, &interrupted)
+				if interrupted.Load() {
+					return 130
+				}
+				if choice != 0 {
+					if choice == choiceInterrupted {
+						return 130
+					}
+					return 1
+				}
+			} else {
+				for _, l := range foldLines(folds, 2*len(folds)+4) {
+					fmt.Fprintf(stderr, "WARNING: %s\n", l)
+				}
+			}
+		}
+		// A folded child is never walked on its own. Confirm it still exists
+		// with the identity the fold was approved against.
+		for _, d := range nested {
+			if !foldStillHolds(d) {
+				fail("nested root %s changed before the walk", displayPath(d.given))
+				return 1
+			}
+		}
+		rootNames = make([]string, len(roots))
+		for i, r := range roots {
+			rootNames[i] = r.shown
+		}
+
+		// Roots are isolated, so they are walked in parallel. The merge is
+		// sorted globally before indices are assigned, or the reorder buffer
+		// and the byte-order contract would no longer agree.
+		walkRes = walkRoots(roots, o)
+
+		// A fold hands a named root to another root's walk. If that walk did
+		// not enter it, whatever the reason, nothing in it was checked.
+		for _, i := range unreachedFolds(nested, walkRes) {
+			fail("nested root %s was not reached by the walk that covers it",
+				displayPath(nested[i].given))
+			return 1
+		}
+
+		failed := -1
+		for i := range walkRes {
+			if walkRes[i].Err != nil {
+				failed = i
+				break
+			}
+		}
+		if failed < 0 {
+			break
+		}
+		if !fullScreen {
+			for i := range roots {
+				if walkRes[i].Err != nil {
+					fail("could not walk %s: %v",
+						roots[i].given, walkRes[i].Err)
+				}
+			}
+			// A create run must not write from a partial plan. Verification
+			// can still report the evidence from reachable files, marked
+			// partial by the exit status and the diagnostic above.
+			if o.create {
+				return 1
+			}
+			walkFailed = true
+			break
+		}
+		msg := fmt.Sprintf("%s could not be read: %v",
+			roots[failed].given, walkRes[failed].Err)
+		choice := confirmChoice(stdout, c, "walk failed",
+			func(int) []string { return []string{displayPath(msg)} }, []string{"Retry", "Exit"}, &interrupted)
+		if interrupted.Load() {
+			return 130
+		}
+		if choice != 0 {
+			if choice == choiceInterrupted {
+				return 130
+			}
+			return 1
+		}
+	}
+
+	if len(rootNames) == 1 {
+		out("Mode: %s | Dir: %s | %s\n", mode, displayPath(rootNames[0]), scope)
+	} else {
+		out("Mode: %s | %d dirs | %s\n", mode, len(rootNames), scope)
+	}
 	if len(o.exclude) > 0 {
 		out("Excluding: %s\n", strings.Join(o.exclude, " "))
 	}
@@ -303,12 +446,38 @@ func run(argv []string, stdout, stderr *os.File) int {
 	}
 	out("\n")
 
-	w := walkTree(o.dir, o.maxDepth, o.exclude, o.noDefaultExcludes, hashExt)
-	if w.Err != nil {
-		// A failed traversal is never reported as an empty directory: the
-		// run examined an unknown subset and cannot speak for the rest.
-		fail("could not walk %s: %v", displayPath(o.dir), w.Err)
+	var w walkResult
+	seenFiles := make(map[string]bool)
+	seenSidecars := make(map[string]bool)
+	for _, wr := range walkRes {
+		for _, f := range wr.Files {
+			// Two roots can name the same physical file by different paths.
+			// Checking it twice would publish two sidecars from two workers.
+			path := f.CheckPath
+			if path == "" {
+				path = f.Path
+			}
+			key := f.DestKey
+			if key == "" {
+				key = path
+			}
+			if seenFiles[key] {
+				continue
+			}
+			seenFiles[key] = true
+			w.Files = append(w.Files, f)
+		}
+		for key := range wr.Sidecars {
+			seenSidecars[key] = true
+		}
 	}
+	w.Total = len(w.Files) + len(seenSidecars)
+	w.Bytes = 0
+	for _, f := range w.Files {
+		w.Bytes += f.Size
+	}
+	sort.Slice(w.Files, func(i, j int) bool { return w.Files[i].Path < w.Files[j].Path })
+
 	if o.verbose {
 		if skipped := w.Total - len(w.Files); skipped > 0 {
 			out("Skipping %d file(s): sidecars and excluded paths\n\n", skipped)
@@ -335,7 +504,6 @@ func run(argv []string, stdout, stderr *os.File) int {
 	// divert into the results view. Ctrl-C means stop, and a q labelled quit
 	// that instead moves to another screen is not one. Both also leave the
 	// results partial, which is not a list worth holding a terminal open on.
-	var interrupted atomic.Bool
 	stop := func() {
 		// A paused run must still stop: release the gate before cancelling so
 		// nothing is left blocked on it while the rest waits for the workers.
@@ -356,7 +524,8 @@ func run(argv []string, stdout, stderr *os.File) int {
 	var disp *Display
 	if tty && len(w.Files) > 0 {
 		disp = NewDisplay(NewRenderer(stdout), c, o.jobs, len(w.Files), w.Bytes,
-			absDir(o.dir), mode, fullScreen)
+			rootNames, mode, fullScreen)
+		disp.BuildTree(w.Files, rootNames)
 		disp.gate = gate
 		disp.Run()
 		// The key watcher gets its own cancellation, separate from the run's.
@@ -380,7 +549,13 @@ func run(argv []string, stdout, stderr *os.File) int {
 		out("Hashing with %d parallel workers...\n", o.jobs)
 	}
 
-	verdicts := runWorkers(ctx, w.Files, o, disp, gate)
+	// Assigned only when there is a display: a nil *Display in the interface
+	// would not compare equal to nil.
+	var obs workObserver
+	if disp != nil {
+		obs = disp
+	}
+	verdicts := runWorkers(ctx, w.Files, o, obs, gate)
 
 	// Emitted in walk order, always, whether the destination is a terminal or
 	// a pipe. Results arrive in completion order; a reorder buffer holds the
@@ -444,7 +619,7 @@ func run(argv []string, stdout, stderr *os.File) int {
 		counts.Write(stdout, c, o.create, elapsed)
 	}
 
-	rc := counts.ExitCode(w.Err != nil, interrupted.Load(), o.strict, o.create)
+	rc := counts.ExitCode(walkFailed, interrupted.Load(), o.strict, o.create)
 
 	// Opened only for a terminal, and never when the run was stopped: an
 	// interrupted scan's problem list is a partial one, and holding the
@@ -460,10 +635,12 @@ func run(argv []string, stdout, stderr *os.File) int {
 			disp.Screen().Leave()
 			return rc
 		}
-		runResults(disp, results{
-			counts: &counts, root: o.dir, mode: mode, elapsed: elapsed, status: rc,
+		// An action can repair a file or find new damage, so the status is the
+		// one the results view ended on, not the one it opened with.
+		return runResults(disp, results{
+			counts: &counts, roots: rootNames, mode: mode, elapsed: elapsed, status: rc,
+			walkFailed: walkFailed, strict: o.strict, create: o.create,
 		})
-		return rc
 	}
 
 	switch rc {
@@ -481,23 +658,56 @@ func run(argv []string, stdout, stderr *os.File) int {
 	// has already printed everything it knows.
 	if tty && !o.noReview && !interrupted.Load() && (o.review || len(counts.Failures) > 0) {
 		runReviewStandalone(stdout, c, o.jobs, results{
-			counts: &counts, root: o.dir, mode: mode, elapsed: elapsed, status: rc,
+			counts: &counts, roots: rootNames, mode: mode, elapsed: elapsed, status: rc,
+			walkFailed: walkFailed, strict: o.strict, create: o.create,
 		})
 	}
 	return rc
+}
+
+// maxWalks bounds how many roots are walked at once. Each walk holds up to
+// maxHeldDirs handles, so without a bound here many deep roots together could
+// still exhaust the process's descriptors.
+const maxWalks = 4
+
+func walkRoots(roots []rootSpec, o *options) []walkResult {
+	res := make([]walkResult, len(roots))
+	slots := make(chan struct{}, maxWalks)
+	var wg sync.WaitGroup
+	for i := range roots {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			res[i] = walkTree(roots[i].shown, roots[i].walk,
+				roots[i].info, o.maxDepth, o.exclude, o.noDefaultExcludes, hashExt)
+		}(i)
+	}
+	wg.Wait()
+	return res
+}
+
+// workObserver is told what each worker is doing. The live view is one; the
+// progress prompt of a scoped action is another.
+type workObserver interface {
+	Begin(worker int, path string, size int64)
+	Progress(worker int, done int64)
+	Finish(worker int, v Verdict)
 }
 
 // runWorkers dispatches the walk across goroutines. Every cross-goroutine fact
 // travels on a channel: there is no scratch directory, no per-record result
 // file and no event log, because workers share an address space. Nothing is
 // written to disk except the sidecars themselves.
-func runWorkers(ctx context.Context, files []File, o *options, disp *Display, gate *pauseGate) <-chan Verdict {
+func runWorkers(ctx context.Context, files []File, o *options, obs workObserver, gate *pauseGate) <-chan Verdict {
 	out := make(chan Verdict, o.jobs*4)
 	type job struct {
 		idx int
 		f   File
 	}
 	jobs := make(chan job, o.jobs*2)
+	publish := &publishLocks{}
 
 	var wg sync.WaitGroup
 	for wi := 0; wi < o.jobs; wi++ {
@@ -505,7 +715,8 @@ func runWorkers(ctx context.Context, files []File, o *options, disp *Display, ga
 		go func(worker int) {
 			defer wg.Done()
 			buf := make([]byte, 1<<20)
-			opts := checkOpts{create: o.create, force: o.force, noVerify: o.noVerify}
+			opts := checkOpts{create: o.create, force: o.force,
+				noVerify: o.noVerify, publish: publish}
 			for j := range jobs {
 				select {
 				case <-ctx.Done():
@@ -516,14 +727,20 @@ func runWorkers(ctx context.Context, files []File, o *options, disp *Display, ga
 					return
 				}
 				var prog progressFn
-				if disp != nil {
-					disp.Begin(worker, j.f.Path, j.f.Size)
-					prog = func(n int64) { disp.Progress(worker, n) }
+				if obs != nil {
+					obs.Begin(worker, j.f.Path, j.f.Size)
+					prog = func(n int64) { obs.Progress(worker, n) }
 				}
-				v := checkFile(ctx, j.f, opts, buf, prog, gate)
+				checking := j.f
+				if checking.CheckPath != "" {
+					checking.Path = checking.CheckPath
+				}
+				v := checkFile(ctx, checking, opts, buf, prog, gate)
+				v.Path = j.f.Path
+				v.CheckPath = j.f.CheckPath
 				v.Index = j.idx
-				if disp != nil {
-					disp.Finish(worker, v)
+				if obs != nil {
+					obs.Finish(worker, v)
 				}
 				out <- v
 			}

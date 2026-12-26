@@ -35,7 +35,10 @@ func (n *Counters) Add(v Verdict) {
 	switch v.Outcome {
 	case OutcomeMismatch, OutcomeIOError, OutcomeMissing:
 		n.Failures = append(n.Failures, Failure{
-			Path: v.Path, Token: v.Token, Outcome: v.Outcome, Detail: v.Detail,
+			Path: v.Path, CheckPath: v.CheckPath,
+			CheckedDiffers: v.CheckPath != "" && !samePath(v.CheckPath, v.Path),
+			Token:          v.Token,
+			Outcome:        v.Outcome, Detail: v.Detail,
 			Err: v.Err, Recorded: v.Recorded, Computed: v.Computed, Size: v.Size,
 		})
 	}
