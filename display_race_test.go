@@ -22,7 +22,7 @@ func TestDisplayConcurrency(t *testing.T) {
 
 	const jobs = 8
 	d := NewDisplay(NewRenderer(f), newColors(false), jobs, 400, 400<<20,
-		filepath.Join(t.TempDir(), "root"), "Verify only", true)
+		[]string{filepath.Join(t.TempDir(), "root")}, "Verify only", true)
 
 	var wg sync.WaitGroup
 	stop := make(chan struct{})

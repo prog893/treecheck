@@ -15,11 +15,8 @@ import (
 // dashboard whose worker rows change while its statistics do not costs a
 // handful of rows rather than a full repaint.
 //
-// It draws into the alternate screen buffer, which is why it is not the default
-// view: the alternate buffer is discarded on exit, taking the verdict stream
-// with it, and that stream is the product of this tool. The scrolling view
-// keeps it in scrollback. This is for watching a long run, not for recording
-// one.
+// It draws into the alternate screen buffer, which is discarded on exit. The
+// scrolling log mode keeps output in scrollback for recording a run.
 type Screen struct {
 	out        *os.File
 	rows, cols int

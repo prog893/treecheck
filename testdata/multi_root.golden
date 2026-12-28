@@ -1,0 +1,16 @@
+exit: 2
+--- stdout ---
+Mode: Verify only | 2 dirs | Depth: unlimited
+
+missing  ROOT/a/f2.bin
+missing  ROOT/f1.bin
+ok       ROOT2/f2.bin
+
+Scanned:         3 files
+Verified:        1
+Mismatched:      0
+Missing/empty:   2
+I/O errors:      0
+Elapsed:         X
+Completed: nothing corrupt, but some files have no sidecar
+--- stderr ---

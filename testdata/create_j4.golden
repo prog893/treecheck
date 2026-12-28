@@ -9,7 +9,7 @@ MISMATCH ROOT/bad.bin
          now      bf573149b23303cac63c2a359b53760d919770c5d070047e76de42e2184f1046
 created  ROOT/emptysc.bin
 ok       ROOT/good.bin
-missing  ROOT/junksc.bin
+MISMATCH ROOT/junksc.bin
          sidecar does not hold a SHA-256 digest
 io-error ROOT/noperm.bin
          file could not be read
@@ -19,9 +19,10 @@ ok       ROOT/sub/nested.bin
 Scanned:         7 files
 Verified:        4
 Created:         2
-Mismatched:      1   <- corrupt
+Mismatched:      2   <- corrupt
   ROOT/bad.bin
-Missing/empty:   1
+  ROOT/junksc.bin
+Missing/empty:   0
 I/O errors:      1
   ROOT/noperm.bin
 Elapsed:         X

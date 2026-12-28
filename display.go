@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -69,6 +70,7 @@ type Display struct {
 	// actually on screen rather than by a number picked in advance. A page
 	// that is not a screenful is not a page.
 	paneH atomic.Int32
+	paneW atomic.Int32
 	bandH atomic.Int32
 	gate  *pauseGate
 
@@ -85,16 +87,29 @@ type Display struct {
 	etaAt   time.Time
 
 	// Descriptive fields for the dashboard header, fixed for the run.
-	root string
-	mode string
+	roots []string
+	mode  string
+	// tree is the per-folder tally behind the tree view. Built before any
+	// worker starts, then updated from Begin and Finish.
+	tree     *fileTree
+	treeMode atomic.Bool
+	treeSel  atomic.Int32
+	files    []File
+	verdicts map[string]Verdict
+
+	// quit is closed when a signal asks the results view to end.
+	quit <-chan struct{}
 
 	// Guarded by mu: the recent-verdict ring and the throughput history. The
-	// ring keeps each line's outcome so the stream can be filtered to one
-	// category without re-deriving it from the rendered text.
-	recent   []recentLine
-	rateHist []int64
-	lastB    int64
-	lastT    time.Time
+	// ring keeps each line's outcome and the verdict it belongs to, so the
+	// stream can be filtered to one category and can treat the several lines
+	// of one verdict as one thing to select and scroll past.
+	recent    []recentLine
+	nextGroup int
+	rateHist  []int64
+	lastB     int64
+	lastT     time.Time
+	menu      menuState
 
 	// paintMu serializes painting. It is never held while composing a frame,
 	// which takes mu.
@@ -277,7 +292,7 @@ func (d *Display) sampleRate() {
 	d.lastT, d.lastB = now, seen
 }
 
-func NewDisplay(r *Renderer, c *colors, jobs, total int, totalBytes int64, root, mode string, dash bool) *Display {
+func NewDisplay(r *Renderer, c *colors, jobs, total int, totalBytes int64, roots []string, mode string, dash bool) *Display {
 	d := &Display{
 		r:          r,
 		c:          c,
@@ -286,9 +301,10 @@ func NewDisplay(r *Renderer, c *colors, jobs, total int, totalBytes int64, root,
 		totalBytes: totalBytes,
 		start:      time.Now(),
 		stop:       make(chan struct{}),
-		root:       root,
+		roots:      roots,
 		mode:       mode,
 		dash:       dash,
+		verdicts:   make(map[string]Verdict),
 	}
 	for i := range d.slots {
 		s := &slot{}
@@ -297,7 +313,66 @@ func NewDisplay(r *Renderer, c *colors, jobs, total int, totalBytes int64, root,
 	}
 	d.expanded.Store(true)
 	d.showBand.Store(true)
+	d.treeMode.Store(true)
 	return d
+}
+
+// BuildTree seeds the folder tree from the same file list the workers will
+// check, so a folder's totals are known before the first file is read.
+func (d *Display) BuildTree(files []File, roots []string) {
+	d.files = append([]File(nil), files...)
+	d.tree = newFileTree(files, roots)
+}
+
+// RelPath names a file relative to the root that actually contains it. With
+// several roots, resolving against the wrong one produced "../" paths in the
+// problem list.
+func (d *Display) RelPath(path string) string {
+	for _, root := range d.roots {
+		if rel, err := filepath.Rel(root, path); err == nil &&
+			!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." {
+			return rel
+		}
+	}
+	return path
+}
+
+// attentionPath keeps problem rows distinct when multiple roots contain the
+// same relative path. Root basenames are enough unless two roots share one.
+func (d *Display) attentionPath(path string) string {
+	rel := d.RelPath(path)
+	if len(d.roots) < 2 {
+		return rel
+	}
+	root := ""
+	for _, candidate := range d.roots {
+		r, err := filepath.Rel(candidate, path)
+		if err == nil && !strings.HasPrefix(r, ".."+string(filepath.Separator)) &&
+			r != ".." && r != "." {
+			root = candidate
+			break
+		}
+	}
+	if root == "" {
+		return path
+	}
+	label := filepath.Base(root)
+	for _, candidate := range d.roots {
+		if candidate != root && sameName(filepath.Base(candidate), label) {
+			label = root
+			break
+		}
+	}
+	return filepath.Join(label, rel)
+}
+
+// HeaderPath is the run's name in the header. Many roots are named by count;
+// one keeps the path as before.
+func (d *Display) HeaderPath() string {
+	if len(d.roots) == 1 {
+		return displayPath(d.roots[0])
+	}
+	return fmt.Sprintf("%d dirs", len(d.roots))
 }
 
 func (d *Display) Begin(worker int, path string, size int64) {
@@ -307,6 +382,9 @@ func (d *Display) Begin(worker int, path string, size int64) {
 	s.done.Store(0)
 	s.start.Store(time.Now().UnixNano())
 	s.active.Store(true)
+	if d.tree != nil {
+		d.tree.begin(path)
+	}
 }
 
 func (d *Display) Progress(worker int, done int64) { d.slots[worker].done.Store(done) }
@@ -315,11 +393,18 @@ func (d *Display) Progress(worker int, done int64) { d.slots[worker].done.Store(
 // was cancelled part-way through produced no verdict, and counting it as
 // finished, with the zero Outcome, reported it as verified.
 func (d *Display) Abandon(worker int) {
+	p, _ := d.slots[worker].path.Load().(string)
 	d.slots[worker].active.Store(false)
 	d.slots[worker].path.Store("")
+	if d.tree != nil && p != "" {
+		d.tree.abandon(p)
+	}
 }
 
 func (d *Display) Finish(worker int, v Verdict) {
+	if d.tree != nil {
+		d.tree.finish(v)
+	}
 	// A verdict with no token is a file the run was cancelled part-way
 	// through. Counting it as finished, with the zero Outcome, reported it as
 	// verified. Checked here rather than at the call site, so the rule holds
@@ -451,20 +536,45 @@ func (d *Display) Screen() *Screen {
 	return d.screen
 }
 
+func (d *Display) setMenu(m menuState) {
+	d.mu.Lock()
+	d.menu = m
+	d.mu.Unlock()
+}
+
+func (d *Display) clearMenu() {
+	d.mu.Lock()
+	d.menu = menuState{}
+	d.mu.Unlock()
+}
+
+func (d *Display) menuCopy() menuState {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.menu
+}
+
 // Commit records finished verdicts. In the scrolling view they are written to
 // stdout above the status block. In the full-screen view they feed the stream
 // pane and go nowhere else: that view owns the terminal and leaves it as it
 // found it, so writing to stdout would leave behind output nobody asked to keep.
-func (d *Display) Commit(lines []string) { d.commit(OutcomeOK, lines) }
+func (d *Display) Commit(lines []string) { d.commit(OutcomeOK, "", lines) }
 
 // CommitVerdict records a verdict's lines along with the outcome they carry, so
 // the stream can be filtered later.
-func (d *Display) CommitVerdict(v Verdict, lines []string) { d.commit(v.Outcome, lines) }
-
-func (d *Display) commit(o Outcome, lines []string) {
+func (d *Display) CommitVerdict(v Verdict, lines []string) {
 	d.mu.Lock()
+	d.verdicts[v.Path] = v
+	d.mu.Unlock()
+	d.commit(v.Outcome, v.Path, lines)
+}
+
+func (d *Display) commit(o Outcome, path string, lines []string) {
+	d.mu.Lock()
+	g := d.nextGroup
+	d.nextGroup++
 	for _, l := range lines {
-		d.recent = append(d.recent, recentLine{outcome: o, text: l})
+		d.recent = append(d.recent, recentLine{outcome: o, path: path, text: l, group: g})
 	}
 	if len(d.recent) > recentCap {
 		d.recent = d.recent[len(d.recent)-recentCap:]
@@ -489,6 +599,189 @@ func (d *Display) ToggleExpanded() {
 		d.focus.Store(focusStream)
 	}
 	d.repaint()
+}
+
+// ToggleView switches the left pane between the tree and verdict log.
+func (d *Display) ToggleView() {
+	if !d.dash || d.tree == nil {
+		return
+	}
+	d.treeMode.Store(!d.treeMode.Load())
+	d.treeSel.Store(0)
+	d.repaint()
+}
+
+// treeRows is the current filtered, expanded view of the folder tree.
+func (d *Display) treeRows() []treeRow {
+	if d.tree == nil {
+		return nil
+	}
+	match, filtered := d.filter()
+	if !filtered {
+		match = nil
+	}
+	return d.tree.rows(match)
+}
+
+// MoveTree steps the folder selection.
+func (d *Display) MoveTree(n int) {
+	rows := d.treeRows()
+	if len(rows) == 0 {
+		return
+	}
+	sel := int(d.treeSel.Load()) + n
+	if sel < 0 {
+		sel = 0
+	}
+	if sel >= len(rows) {
+		sel = len(rows) - 1
+	}
+	if sel > 1<<30 {
+		sel = 1 << 30
+	}
+	d.treeSel.Store(int32(sel))
+	d.repaint()
+}
+
+func (d *Display) selectedTreeRow() (treeRow, bool) {
+	rows := d.treeRows()
+	sel := int(d.treeSel.Load())
+	if sel < 0 || sel >= len(rows) {
+		return treeRow{}, false
+	}
+	return rows[sel], true
+}
+
+func (d *Display) selectedLogPath() string {
+	g, _, ok := d.selectedLogGroup()
+	if !ok {
+		return ""
+	}
+	return g.path
+}
+
+// TreeRight opens the selected folder.
+func (d *Display) TreeRight() {
+	if row, ok := d.focusedTreeRow(); ok && !row.isFile && !row.expanded {
+		d.tree.toggle(row.path)
+		d.repaint()
+	}
+}
+
+// TreeLeft closes the selected folder if it is open. From anything else it goes
+// to the folder that holds it, without closing that one yet.
+func (d *Display) TreeLeft() {
+	row, ok := d.focusedTreeRow()
+	if !ok {
+		return
+	}
+	if !row.isFile && row.expanded {
+		d.tree.toggle(row.path)
+		d.repaint()
+		return
+	}
+	rows := d.treeRows()
+	for i := minInt(int(d.treeSel.Load()), len(rows)-1); i >= 0; i-- {
+		if rows[i].depth < row.depth {
+			d.treeSel.Store(int32(i))
+			d.repaint()
+			return
+		}
+	}
+}
+
+// focusedTreeRow is the selected row while the arrow keys belong to the tree.
+func (d *Display) focusedTreeRow() (treeRow, bool) {
+	if d.focus.Load() != focusStream || !d.treeMode.Load() || d.tree == nil {
+		return treeRow{}, false
+	}
+	return d.selectedTreeRow()
+}
+
+// refreshResults recomputes every reading from the current verdicts.
+func (d *Display) refreshResults() {
+	d.mu.Lock()
+	// In walk order: ranging over the map would shuffle the problem list
+	// under the selection each time.
+	verdicts := make([]Verdict, 0, len(d.verdicts))
+	for _, f := range d.files {
+		if v, ok := d.verdicts[f.Path]; ok {
+			verdicts = append(verdicts, v)
+		}
+	}
+	res := d.res
+	d.mu.Unlock()
+
+	counts := &Counters{}
+	var bytes int64
+	var okCount, mismatch, missing, ioerr int64
+	expanded := make(map[string]bool)
+	if d.tree != nil {
+		expanded = d.tree.expansion()
+	}
+	tree := newFileTree(d.files, d.roots)
+	tree.restoreExpansion(expanded)
+	for _, v := range verdicts {
+		counts.Add(v)
+		bytes += v.Size
+		tree.begin(v.Path)
+		tree.finish(v)
+		switch v.Outcome {
+		case OutcomeOK:
+			okCount++
+		case OutcomeMismatch:
+			mismatch++
+		case OutcomeMissing:
+			missing++
+		case OutcomeIOError:
+			ioerr++
+		}
+	}
+	counts.Unreached = len(d.files) - counts.Scanned
+	res.counts = counts
+	create := res.create
+	for _, v := range verdicts {
+		if v.fromAction && v.Outcome == OutcomeMissing {
+			create = false
+		}
+	}
+	res.status = counts.ExitCode(res.walkFailed, false, res.strict, create)
+
+	d.nOK.Store(okCount)
+	d.nMismatch.Store(mismatch)
+	d.nMissing.Store(missing)
+	d.nIOErr.Store(ioerr)
+	d.doneFiles.Store(int64(counts.Scanned))
+	d.doneBytes.Store(bytes)
+	d.totalBytes = bytes
+	d.tree = tree
+
+	d.mu.Lock()
+	d.res = res
+	if d.final != nil {
+		final := *d.final
+		final.doneFiles = int64(counts.Scanned)
+		final.doneBytes = bytes
+		final.ok, final.mismatch, final.missing, final.ioerr = okCount, mismatch, missing, ioerr
+		d.final = &final
+	}
+	// The lists can have shrunk under their selections. A selection past the
+	// end still draws a cursor on the last row, but Enter resolves to nothing.
+	d.sel = clampIndex(d.sel, len(d.visibleFailuresLocked()))
+	d.mu.Unlock()
+	d.treeSel.Store(int32(clampIndex(int(d.treeSel.Load()), len(d.treeRows()))))
+	d.streamOff.Store(0)
+	d.repaint()
+}
+
+func clampIndex(i, n int) int {
+	if i >= n {
+		i = n - 1
+	}
+	if i < 0 {
+		return 0
+	}
+	return i
 }
 
 // ShowResults moves the view into its results state without changing its shape.
@@ -704,9 +997,73 @@ func maxInt(a, b int) int {
 }
 
 // recentLine is one rendered output line plus the outcome it belongs to.
+// Lines from one verdict share a group, so a three-line mismatch is one thing
+// to point at and one step of the scroll rather than three.
 type recentLine struct {
 	outcome Outcome
+	path    string
 	text    string
+	group   int
+}
+
+// menuState is the prompt drawn inside the left pane. Rendering it as pane
+// content rather than overlaying whole terminal rows keeps the pane borders
+// intact, which is what makes a contextual menu look like part of the screen.
+type menuState struct {
+	open    bool
+	title   string
+	lines   []string
+	buttons []string
+	sel     int
+}
+
+type logGroup struct {
+	group int
+	start int
+	end   int // exclusive
+	path  string
+}
+
+// logGroups is the filtered stream grouped by verdict. streamOff indexes these
+// groups, not the rendered lines, so scrolling moves from file to file.
+func (d *Display) logGroups() []logGroup {
+	match, filtered := d.filter()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	groups := make([]logGroup, 0, len(d.recent))
+	n := 0
+	for _, l := range d.recent {
+		if filtered && !match(l.outcome) {
+			continue
+		}
+		if k := len(groups); k > 0 && groups[k-1].group == l.group {
+			groups[k-1].end = n + 1
+		} else {
+			groups = append(groups, logGroup{group: l.group, start: n, end: n + 1, path: l.path})
+		}
+		n++
+	}
+	return groups
+}
+
+// oldestLogOffset is the offset that selects the first verdict in the log.
+func (d *Display) oldestLogOffset() int64 {
+	return int64(maxInt(len(d.logGroups())-1, 0))
+}
+
+func (d *Display) selectedLogGroup() (logGroup, int, bool) {
+	groups := d.logGroups()
+	if len(groups) == 0 {
+		return logGroup{}, 0, false
+	}
+	off := int(d.streamOff.Load())
+	if off >= len(groups) {
+		off = len(groups) - 1
+	}
+	if off < 0 {
+		off = 0
+	}
+	return groups[len(groups)-1-off], off, true
 }
 
 // Panes the arrow keys can act on.
@@ -822,6 +1179,7 @@ func (d *Display) Scroll(n int) {
 			// with no visible cause, and the selection landed on a file the
 			// list no longer showed.
 			d.streamOff.Store(0)
+			d.treeSel.Store(0)
 			d.mu.Lock()
 			d.sel = 0
 			d.mu.Unlock()
@@ -831,15 +1189,17 @@ func (d *Display) Scroll(n int) {
 		d.selectBy(n, false)
 		return
 	default:
+		if d.treeMode.Load() && d.tree != nil {
+			d.MoveTree(n)
+			return
+		}
+		// One step is one verdict, even when it rendered as several lines.
 		off := d.streamOff.Load() - int64(n)
 		if off < 0 {
 			off = 0
 		}
-		d.mu.Lock()
-		max := int64(len(d.recent))
-		d.mu.Unlock()
-		if off > max {
-			off = max
+		if oldest := d.oldestLogOffset(); off > oldest {
+			off = oldest
 		}
 		d.streamOff.Store(off)
 	}
@@ -852,6 +1212,7 @@ func (d *Display) ScrollHome() {
 	case focusStats:
 		d.statSel.Store(0)
 		d.streamOff.Store(0)
+		d.treeSel.Store(0)
 		d.mu.Lock()
 		d.sel = 0
 		d.mu.Unlock()
@@ -859,10 +1220,11 @@ func (d *Display) ScrollHome() {
 		d.selectBy(0, true)
 		return
 	default:
-		d.mu.Lock()
-		max := int64(len(d.recent))
-		d.mu.Unlock()
-		d.streamOff.Store(max)
+		if d.treeMode.Load() && d.tree != nil {
+			d.MoveTree(-1 << 30)
+			return
+		}
+		d.streamOff.Store(d.oldestLogOffset())
 	}
 	d.repaint()
 }
@@ -872,6 +1234,7 @@ func (d *Display) ScrollEnd() {
 	case focusStats:
 		d.statSel.Store(int32(len(statFilters) - 1))
 		d.streamOff.Store(0)
+		d.treeSel.Store(0)
 		d.mu.Lock()
 		d.sel = 0
 		d.mu.Unlock()
@@ -879,6 +1242,10 @@ func (d *Display) ScrollEnd() {
 		d.selectBy(1<<30, true)
 		return
 	default:
+		if d.treeMode.Load() && d.tree != nil {
+			d.MoveTree(1 << 30)
+			return
+		}
 		d.streamOff.Store(0)
 	}
 	d.repaint()

@@ -22,7 +22,7 @@ var update = flag.Bool("update", false, "rewrite the golden files from the curre
 type goldenCase struct {
 	name string
 	tree func() tree
-	args []string // "ROOT" is replaced by the fixture's path
+	args []string // "ROOT", "ROOT2" and "ROOT/sub" name fixture paths
 }
 
 func freshTree() tree {
@@ -51,39 +51,70 @@ var goldenCases = []goldenCase{
 	{"jobs_zero", freshTree, []string{"-j", "0", "ROOT"}},
 	{"jobs_not_a_number", freshTree, []string{"-j", "abc", "ROOT"}},
 	{"no_verify_without_create", freshTree, []string{"-n", "ROOT"}},
+	{"multi_root", freshTree, []string{"-j", "1", "ROOT", "ROOT2"}},
+	{"nested_root", nestedTree, []string{"-j", "1", "ROOT", "ROOT/sub"}},
+}
+
+func nestedTree() tree {
+	return tree{
+		dirs:  []string{"sub"},
+		files: map[string]string{"f1.bin": "one", "sub/f2.bin": "two"},
+		seed:  []string{"f1.bin", "sub/f2.bin"},
+	}
 }
 
 var elapsedLine = regexp.MustCompile(`(?m)^Elapsed:.*$`)
 
 // normalizeGolden removes what legitimately differs between runs: the fixture's
 // temporary path and the wall clock.
-func normalizeGolden(s, root string) string {
-	if root != "" {
-		s = strings.ReplaceAll(s, root, "ROOT")
+func normalizeGolden(s string, roots ...string) string {
+	// Longest first: ROOT is a prefix of ROOT2, so replacing it earlier would
+	// turn the second placeholder into ROOT2's suffix.
+	for i := len(roots) - 1; i >= 0; i-- {
+		if roots[i] != "" {
+			name := "ROOT"
+			if i > 0 {
+				name = fmt.Sprintf("ROOT%d", i+1)
+			}
+			s = strings.ReplaceAll(s, roots[i], name)
+		}
 	}
 	return elapsedLine.ReplaceAllString(s, "Elapsed:         X")
 }
 
-func renderGolden(r result, root string) string {
+func renderGolden(r result, roots ...string) string {
 	return fmt.Sprintf("exit: %d\n--- stdout ---\n%s--- stderr ---\n%s",
-		r.code, normalizeGolden(r.stdout, root), normalizeGolden(r.stderr, root))
+		r.code, normalizeGolden(r.stdout, roots...), normalizeGolden(r.stderr, roots...))
 }
 
 func TestGoldenOutput(t *testing.T) {
 	for _, gc := range goldenCases {
 		t.Run(gc.name, func(t *testing.T) {
-			root := ""
+			roots := []string{""}
 			if gc.tree != nil {
-				root = gc.tree().build(t)
+				roots[0] = gc.tree().build(t)
+			}
+			for _, a := range gc.args {
+				if a == "ROOT2" {
+					roots = append(roots, tree{
+						files: map[string]string{"f2.bin": "two"},
+						seed:  []string{"f2.bin"},
+					}.build(t))
+				}
 			}
 			args := make([]string, len(gc.args))
 			for i, a := range gc.args {
-				if a == "ROOT" {
-					a = root
+				switch a {
+				case "ROOT":
+					a = roots[0]
+				case "ROOT2":
+					a = roots[1]
+				case "ROOT/sub":
+					a = filepath.Join(roots[0], "sub")
 				}
 				args[i] = a
 			}
-			got := renderGolden(runCLI(t, args...), root)
+			got := renderGolden(runCLI(t, args...), roots...)
 
 			path := filepath.Join("testdata", gc.name+".golden")
 			if *update {

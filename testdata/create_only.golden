@@ -1,4 +1,4 @@
-exit: 0
+exit: 1
 --- stdout ---
 Mode: Create only | Dir: ROOT | Depth: unlimited
 Workers: 4 (parallel hashing)
@@ -10,7 +10,7 @@ created  ROOT/emptysc.bin
          not read back
 skipped  ROOT/good.bin
          sidecar already exists, not verified
-missing  ROOT/junksc.bin
+MISMATCH ROOT/junksc.bin
          sidecar does not hold a SHA-256 digest
 skipped  ROOT/noperm.bin
          sidecar already exists, not verified
@@ -23,9 +23,10 @@ Scanned:         7 files
 Verified:        0
 Created:         2
 Not verified:    6
-Mismatched:      0
-Missing/empty:   1
+Mismatched:      1   <- corrupt
+  ROOT/junksc.bin
+Missing/empty:   0
 I/O errors:      0
 Elapsed:         X
-✓ Completed successfully
 --- stderr ---
+ERROR: Completed with errors
