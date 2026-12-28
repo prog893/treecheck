@@ -538,3 +538,27 @@ func TestLogKeepsTheFileNameOfALongPath(t *testing.T) {
 		}
 	}
 }
+
+func TestLogLinesAreToldApartByPlaceNotText(t *testing.T) {
+	digest := strings.Repeat("0123456789abcdef", 4)
+	for _, on := range []bool{false, true} {
+		d, _ := syntheticTree(t)
+		d.c = &colors{on: on}
+		d.treeMode.Store(false)
+		for _, v := range []Verdict{
+			// A file named like the digest recorded for it.
+			{Path: digest, Token: TokenMismatch, Outcome: OutcomeMismatch, Detail: []string{"recorded " + digest}},
+			// A checked path that ends in the reported one.
+			{Path: "f.bin", CheckPath: "/synthetic/" + strings.Repeat("deep/", 20) + "f.bin", Token: TokenIOError, Outcome: OutcomeIOError},
+		} {
+			d.CommitVerdict(v, v.Render(d.c))
+		}
+		rows := d.recentLines(4, 40)
+		if !strings.Contains(rows[1], "recorded "+digest) {
+			t.Errorf("color=%v: digest was shortened from the front: %q", on, rows[1])
+		}
+		if !strings.HasSuffix(rows[3], "/f.bin") || !strings.Contains(rows[3], "checked: …") || visibleLen(rows[3]) > 40 {
+			t.Errorf("color=%v: checked file is cut off: %q", on, rows[3])
+		}
+	}
+}

@@ -573,8 +573,8 @@ func (d *Display) commit(o Outcome, path string, lines []string) {
 	d.mu.Lock()
 	g := d.nextGroup
 	d.nextGroup++
-	for _, l := range lines {
-		d.recent = append(d.recent, recentLine{outcome: o, path: path, text: l, group: g})
+	for i, l := range lines {
+		d.recent = append(d.recent, recentLine{outcome: o, path: path, text: l, group: g, first: i == 0})
 	}
 	if len(d.recent) > recentCap {
 		d.recent = d.recent[len(d.recent)-recentCap:]
@@ -1004,6 +1004,7 @@ type recentLine struct {
 	path    string
 	text    string
 	group   int
+	first   bool // the line that holds the outcome and the path
 }
 
 // menuState is the prompt drawn inside the left pane. Rendering it as pane

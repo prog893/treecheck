@@ -294,18 +294,17 @@ func (d *Display) recentLines(h, w int) []string {
 
 // fitVerdictLine shortens the path in a verdict line from the front, since its
 // end is what names the file. Lines without a path, such as digests, are left
-// for the pane to cut.
+// for the pane to cut. Which kind a line is comes from its place in the
+// verdict, not from its text: a file can be named like a digest.
 func fitVerdictLine(l recentLine, w int) string {
 	if visibleLen(l.text) <= w {
 		return l.text
 	}
-	lead, ok := strings.CutSuffix(l.text, displayPath(l.path))
-	if !ok || l.path == "" {
-		i := strings.Index(l.text, checkedLabel)
-		if i < 0 {
-			return l.text
-		}
-		lead = l.text[:i+len(checkedLabel)]
+	lead := padRight("", verdictWidth) + checkedLabel
+	if l.first {
+		lead = strings.TrimSuffix(l.text, displayPath(l.path))
+	} else if !strings.HasPrefix(l.text, lead) {
+		return l.text
 	}
 	return lead + tailRunes(l.text[len(lead):], w-visibleLen(lead))
 }
