@@ -275,12 +275,12 @@ func TestLogVerdictIsOneScrollableGroup(t *testing.T) {
 	d.CommitVerdict(Verdict{Path: files[1].Path, Token: TokenOK,
 		Outcome: OutcomeOK, Size: 1}, []string{"ok       " + files[1].Path})
 
-	lines := d.recentLines(4)
+	lines := d.recentLines(4, 200)
 	if strings.Contains(lines[2], cursorMark) || !strings.Contains(lines[3], cursorMark) {
 		t.Fatalf("cursor is not on the whole newest verdict: %#v", lines)
 	}
 	d.Scroll(-1)
-	lines = d.recentLines(4)
+	lines = d.recentLines(4, 200)
 	cursors := 0
 	for _, line := range lines {
 		if strings.Contains(line, cursorMark) {
@@ -294,7 +294,7 @@ func TestLogVerdictIsOneScrollableGroup(t *testing.T) {
 		t.Fatalf("selected path = %q, want %q", path, files[0].Path)
 	}
 	d.ScrollEnd()
-	if got := d.recentLines(4); !contains(got, "synthetic mismatch") {
+	if got := d.recentLines(4, 200); !contains(got, "synthetic mismatch") {
 		t.Fatal("ScrollEnd did not return to the newest verdict")
 	}
 	if scope, ok := d.selectedScope(); !ok || scope.path != files[1].Path {
@@ -503,5 +503,38 @@ func TestHighlightSurvivesColorsInsideIt(t *testing.T) {
 	}
 	if on {
 		t.Errorf("the highlight is left on: %q", got)
+	}
+}
+
+func TestLogKeepsTheFileNameOfALongPath(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		d, _ := syntheticTree(t)
+		d.c = &colors{on: on}
+		d.treeMode.Store(false)
+		dir := "/synthetic/" + strings.Repeat("deep/", 30)
+		digest := strings.Repeat("0123456789abcdef", 4)
+		for _, v := range []Verdict{
+			{Path: dir + "first.bin", Token: TokenOK, Size: 1},
+			{Path: dir + "second.bin", CheckPath: dir + "elsewhere.bin", Token: TokenMismatch,
+				Outcome: OutcomeMismatch, Detail: []string{"recorded " + digest}},
+			{Path: "/synthetic/short.bin", Token: TokenOK, Size: 1},
+		} {
+			d.CommitVerdict(v, v.Render(d.c))
+		}
+		for _, w := range []int{40, 60, 100} {
+			rows := d.recentLines(5, w)
+			for i, want := range []string{"first.bin", "second.bin", "checked: …", "recorded 0123", "/synthetic/short.bin"} {
+				if !strings.Contains(rows[i], want) {
+					t.Errorf("color=%v width %d row %d lacks %q: %q", on, w, i, want, rows[i])
+				}
+				// Digests are cut by the pane, at the end.
+				if i != 3 && visibleLen(rows[i]) > w {
+					t.Errorf("color=%v width %d row %d takes %d cells", on, w, i, visibleLen(rows[i]))
+				}
+			}
+			if !strings.Contains(rows[0], "ok ") || !strings.HasSuffix(rows[2], "elsewhere.bin") {
+				t.Errorf("color=%v width %d: outcome or checked file is lost: %q", on, w, rows)
+			}
+		}
 	}
 }

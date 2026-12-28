@@ -244,7 +244,7 @@ func (d *Display) renderTooSmall(rows, cols int) []string {
 // recentLines is the verdict stream, newest at the bottom so it reads the way
 // a scrolling log does. The cursor marks every line of the selected verdict:
 // a mismatch is one file with three lines, not three files.
-func (d *Display) recentLines(h int) []string {
+func (d *Display) recentLines(h, w int) []string {
 	match, filtered := d.filter()
 	d.mu.Lock()
 	rec := make([]recentLine, 0, len(d.recent))
@@ -283,13 +283,31 @@ func (d *Display) recentLines(h int) []string {
 	}
 	rec = rec[start:end]
 	for i, l := range rec {
-		row := " " + l.text
+		lead := " "
 		if l.group == sel {
-			row = rowCursor(d.c, true) + l.text
+			lead = rowCursor(d.c, true)
 		}
-		out[h-len(rec)+i] = row
+		out[h-len(rec)+i] = lead + fitVerdictLine(l, w-visibleLen(lead))
 	}
 	return out
+}
+
+// fitVerdictLine shortens the path in a verdict line from the front, since its
+// end is what names the file. Lines without a path, such as digests, are left
+// for the pane to cut.
+func fitVerdictLine(l recentLine, w int) string {
+	if visibleLen(l.text) <= w {
+		return l.text
+	}
+	lead, ok := strings.CutSuffix(l.text, displayPath(l.path))
+	if !ok || l.path == "" {
+		i := strings.Index(l.text, checkedLabel)
+		if i < 0 {
+			return l.text
+		}
+		lead = l.text[:i+len(checkedLabel)]
+	}
+	return lead + tailRunes(l.text[len(lead):], w-visibleLen(lead))
 }
 
 func (d *Display) selectedGroupID() int {
@@ -834,7 +852,7 @@ func (d *Display) leftPane(h, w int, done bool) []string {
 	if d.treeMode.Load() && d.tree != nil {
 		out = d.treeLines(h, w)
 	} else {
-		out = d.recentLines(h)
+		out = d.recentLines(h, w)
 	}
 	return d.withMenu(out, h, w)
 }
