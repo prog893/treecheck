@@ -31,6 +31,10 @@ const (
 
 const verdictWidth = 8
 
+// checkedLabel introduces the path that was opened, when it is not the one the
+// verdict is reported under.
+const checkedLabel = " checked: "
+
 // Verdict is one file's result. Index is its position in the walk, which is
 // what lets results computed out of order be emitted in order.
 type Verdict struct {
@@ -81,7 +85,7 @@ func (v Verdict) Render(c *colors) []string {
 	}
 	lines := []string{tok + " " + displayPath(v.Path)}
 	if v.CheckPath != "" && !samePath(v.CheckPath, v.Path) {
-		lines = append(lines, padRight("", verdictWidth)+" checked: "+displayPath(v.CheckPath))
+		lines = append(lines, padRight("", verdictWidth)+checkedLabel+displayPath(v.CheckPath))
 	}
 	for _, d := range v.Detail {
 		if d == "" {
